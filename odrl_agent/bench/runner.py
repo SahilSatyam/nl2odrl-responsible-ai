@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from odrl_agent.bench import gates, generate, metrics, pins
+from odrl_agent.bench import gates, generate, grammar, metrics, pins, semantic
 from odrl_agent.extractor import Extractor, ModelRoute
 from odrl_agent.grounder import Grounder
 from odrl_agent.llm import LlmError, StructuredLlm
@@ -35,6 +35,23 @@ def load_semantics_slice() -> list[dict[str, Any]]:
     return generate.semantics_slice()
 
 
+def _build_eval(case: dict[str, Any], draft: PolicyDraft) -> dict[str, Any]:
+    draft_dict = asdict(draft)
+    g_report = grammar.grammar_score(draft.odrl)
+    compile_failed = draft.status == "failed" or draft.odrl is None
+    sem = semantic.deterministic_semantic_score(
+        case["nl"],
+        draft.odrl,
+        reflection=draft_dict.get("reflection"),
+        compile_failed=compile_failed,
+    )
+    return {
+        "grammar": g_report.as_dict(),
+        "semantic": sem,
+        "formal": None,
+    }
+
+
 def run_case(case: dict[str, Any], factory: LlmFactory, model: str | None) -> dict[str, Any]:
     llm = factory()
     route = ModelRoute(model, model) if model else ModelRoute()
@@ -52,13 +69,24 @@ def run_case(case: dict[str, Any], factory: LlmFactory, model: str | None) -> di
         error = f"{type(exc).__name__}: {exc}"
         draft = PolicyDraft("failed", None, None, False, [error], [], [])
     wall = time.monotonic() - started
-    return {"case": case, "draft": asdict(draft), "calls": llm.usage.calls,
-            "tokens": llm.usage.as_dict().get("total_tokens", 0),
-            "wall_s": round(wall, 3), "error": error}
+    return {
+        "case": case,
+        "draft": asdict(draft),
+        "eval": _build_eval(case, draft),
+        "calls": llm.usage.calls,
+        "tokens": llm.usage.as_dict().get("total_tokens", 0),
+        "wall_s": round(wall, 3),
+        "error": error,
+    }
 
 
-def run_all(cases: list[dict[str, Any]], factory: LlmFactory, *, model: str | None = None,
-            workers: int = 1) -> list[dict[str, Any]]:
+def run_all(
+    cases: list[dict[str, Any]],
+    factory: LlmFactory,
+    *,
+    model: str | None = None,
+    workers: int = 1,
+) -> list[dict[str, Any]]:
     if workers <= 1:
         return [run_case(c, factory, model) for c in cases]
     with ThreadPoolExecutor(max_workers=workers) as pool:

@@ -236,7 +236,6 @@ def validate_odrl_shacl(doc: Any) -> tuple[bool, list[str], int]:
 
 def validate_odrl(doc: Any) -> tuple[bool, list[str]]:
     """Validate ``doc`` against the full ODRL 2.2 core shapes.
-
     Returns ``(valid, errors)`` with deterministic, sorted messages. Covers
     permissions, prohibitions, obligations, duties, constraints, logical
     constraints, refinements and vocabulary membership. Never raises.
