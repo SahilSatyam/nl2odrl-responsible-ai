@@ -515,7 +515,6 @@ class Extractor:
         if not squashed or squashed not in haystack:
             return None
         return answer
-
     def repair(
         self, text: str, previous: dict[str, Any] | None, violations: list[str]
     ) -> ExtractResult:
