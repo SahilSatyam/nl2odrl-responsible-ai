@@ -29,6 +29,7 @@ def _duty_positions(
     policy: PolicyIR,
 ) -> list[dict[str, Any]]:
     assigner = rule.assigner or policy.assigner
+    authority = getattr(duty, "authority", None) or assigner
     assignee = duty.assignee or rule.assignee or policy.assignee
     target = duty.target or rule.target
     if duty.role == "remedy":
@@ -36,7 +37,7 @@ def _duty_positions(
             {
                 "position": "Power",
                 "relator": "rho_R",
-                "bearer": assigner,
+                "bearer": authority,
                 "counterparty": assignee,
                 "action": duty.action,
                 "prohibited_action": rule.action,
@@ -47,7 +48,7 @@ def _duty_positions(
                 "position": "Subjection",
                 "relator": "rho_R",
                 "bearer": assignee,
-                "counterparty": assigner,
+                "counterparty": authority,
                 "action": duty.action,
                 "prohibited_action": rule.action,
                 "target": target,
@@ -167,10 +168,21 @@ def report(ir: PolicyIR) -> dict[str, Any]:
                 positions.extend(_duty_positions(duty, rule=rule, rule_index=idx, policy=ir))
 
     counts = dict(sorted(Counter(p["position"] for p in positions).items()))
+    warnings: list[str] = []
+    if ir.behaviour == "open":
+        warnings.append(OPEN_BEHAVIOUR_REASON)
+    if ir.policy_type == "Offer":
+        warnings.append("Offer is a unilateral proposal; relational positions are not yet active until accepted")
+    for p in positions:
+        if p["position"] == "Power" and not p.get("bearer"):
+            warnings.append(
+                f"remedy {p['action']!r} on rule {p['rule_index']} has no named authority/Power bearer"
+            )
     return {
         "policy_type": ir.policy_type,
         "behaviour": ir.behaviour,
         "normative_vacuum": ir.behaviour == "open",
         "positions": positions,
         "summary": counts,
+        "warnings": warnings,
     }

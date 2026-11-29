@@ -30,12 +30,24 @@ from typing import Any
 from pydantic import ValidationError
 
 from odrl_agent import db as db_module
+from odrl_agent.carve import carve
 from odrl_agent.compiler import CompileError, compile_ir
 from odrl_agent.ir import PolicyIR
 from odrl_agent.kb import ground_constraints
+from odrl_agent.normalise import normalise
 from odrl_agent.odrl import contains_attacker_grant, validate_odrl
 from odrl_agent.positions import OPEN_BEHAVIOUR_REASON
-from odrl_agent.reasoning import UNKNOWN_CONSTRAINT, analyze
+from odrl_agent.reasoning import (
+    DEONTIC_CONFLICT,
+    HIERARCHY_CONFLICT,
+    OBLIGATION_CONFLICT,
+    UNKNOWN_CONSTRAINT,
+    UNSATISFIABLE,
+    analyze,
+)
+
+FATAL_FINDING_CODES = frozenset({UNSATISFIABLE, OBLIGATION_CONFLICT})
+OVERRIDABLE_CONFLICT_CODES = frozenset({DEONTIC_CONFLICT, HIERARCHY_CONFLICT})
 
 PUBLICATIONS_SQL = (
     "CREATE TABLE IF NOT EXISTS nl2odrl_publications ("
@@ -108,7 +120,7 @@ def decision_for(conn: Any, run_key: str) -> dict[str, Any] | None:
 
 @dataclass
 class Review:
-    """Freshly recomputed verdicts for one candidate document."""
+    """Freshly recomputed verdicts separating fatal errors from overridable warnings."""
 
     doc: dict[str, Any] | None
     ir: dict[str, Any] | None
@@ -117,14 +129,21 @@ class Review:
     conflicts: list[str] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
     widening: list[str] = field(default_factory=list)
+    fatal_conflicts: list[str] = field(default_factory=list)
+    overridable_conflicts: list[str] = field(default_factory=list)
 
-    def blocking(self) -> list[str]:
-        out = []
+    def blocking(self, *, allow_conflict_override: bool = False) -> list[str]:
+        out: list[str] = []
         if self.doc is None:
             out.append("no compiled document to publish")
         if not self.valid:
             out.extend(f"shacl: {e}" for e in self.shacl_errors or ["document is not valid"])
-        out.extend(self.conflicts)
+        if self.fatal_conflicts or self.overridable_conflicts:
+            out.extend(self.fatal_conflicts)
+            if not allow_conflict_override:
+                out.extend(self.overridable_conflicts)
+        else:
+            out.extend(self.conflicts)
         return out
 
     def as_dict(self) -> dict[str, Any]:
@@ -132,6 +151,8 @@ class Review:
             "valid": self.valid,
             "shacl_errors": self.shacl_errors,
             "conflicts": self.conflicts,
+            "fatal_conflicts": self.fatal_conflicts,
+            "overridable_conflicts": self.overridable_conflicts,
             "alerts": self.alerts,
             "widening": self.widening,
             "blocking": self.blocking(),
@@ -166,15 +187,28 @@ def review_draft(
             widened = widening(PolicyIR.model_validate(draft["ir"]), grounded)
         except ValidationError:
             widened = []
-    if not grounded.rules:
+    target_ir = carve(grounded) if draft.get("emit_carved") else grounded
+    if draft.get("emit_normal_form"):
+        target_ir = normalise(target_ir)
+    if not target_ir.rules:
         return Review(None, grounded.model_dump(mode="json"), False, ["no rules to publish"])
     try:
-        doc, _graph = compile_ir(grounded)
+        doc, _graph = compile_ir(target_ir)
     except CompileError as exc:
         return Review(None, grounded.model_dump(mode="json"), False, [f"compile: {exc}"])
     valid, errors = validate_odrl(doc)
-    findings = analyze(grounded)
-    blocking_conflicts = findings.blocking_messages()
+    findings = analyze(target_ir)
+    fatal_msgs = [
+        f"reasoning: {f.code} {f.path}: {f.detail}"
+        for f in findings.findings
+        if f.code in FATAL_FINDING_CODES
+    ]
+    overridable_msgs = [
+        f"reasoning: {f.code} {f.path}: {f.detail}"
+        for f in findings.findings
+        if f.code in OVERRIDABLE_CONFLICT_CODES
+    ]
+    blocking_conflicts = [*fatal_msgs, *overridable_msgs]
     unknown_alerts = [
         f"reasoning: {f.code} {f.path}: {f.detail}"
         for f in findings.unknown
@@ -188,7 +222,15 @@ def review_draft(
         alerts += [f"dropped rule: {r.get('action')} -> {r.get('assignee')}"
                    for r in draft.get("dropped_rules") or []]  # fmt: skip
     return Review(
-        doc, grounded.model_dump(mode="json"), valid, errors, blocking_conflicts, alerts, widened
+        doc,
+        grounded.model_dump(mode="json"),
+        valid,
+        errors,
+        blocking_conflicts,
+        alerts,
+        widened,
+        fatal_msgs,
+        overridable_msgs,
     )
 
 
@@ -200,6 +242,7 @@ def decide(
     decision: str,
     reason: str,
     edited_ir: dict[str, Any] | None = None,
+    override_conflicts: bool = False,
 ) -> dict[str, Any]:
     """Record one reviewer decision; publish on approve/edit. Exactly once per run."""
     if decision not in DECISIONS:
@@ -224,7 +267,7 @@ def decide(
     review: Review | None = None
     if decision != "reject":
         review = review_draft(draft, source_of(events), edited_ir)
-        blocking = review.blocking()
+        blocking = review.blocking(allow_conflict_override=override_conflicts)
         if blocking:
             raise PublishError(
                 "E_BLOCKED",
@@ -232,6 +275,8 @@ def decide(
                 422,
                 review.as_dict(),
             )
+        if override_conflicts and review.overridable_conflicts:
+            review.alerts = [*review.alerts, *review.overridable_conflicts]
     now = db_module.utcnow()
     try:
         conn.execute(

@@ -263,6 +263,7 @@ def create_app(
                     conn, run_key=run_key, events=snap.get("events") or [],
                     decision=str(body.get("decision", "")), reason=body.get("reason", ""),
                     edited_ir=body.get("ir"),
+                    override_conflicts=bool(body.get("override_conflicts", False)),
                 )  # fmt: skip
             finally:
                 conn.close()

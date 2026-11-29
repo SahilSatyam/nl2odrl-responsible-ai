@@ -111,14 +111,44 @@ _FULL_SHAPES = rdflib.Graph()
 _FULL_SHAPES.parse(str(_repo_file("odrl-2.2-shapes.ttl")), format="turtle")
 
 
+def _build_profile_shapes() -> rdflib.Graph:
+    """Copy ``_FULL_SHAPES`` without closed action/operand/operator ``sh:in`` lists."""
+    conflict_list_heads = {
+        o
+        for prop_shape in _FULL_SHAPES.subjects(rdflib.SH.path if hasattr(rdflib, "SH") else _SH.path, _ODRL.conflict)
+        for o in _FULL_SHAPES.objects(prop_shape, _SH["in"])
+    }
+    g = rdflib.Graph()
+    for s, p, o in _FULL_SHAPES:
+        if p == _SH["in"] and o not in conflict_list_heads:
+            continue
+        g.add((s, p, o))
+    return g
+
+
+_PROFILE_SHAPES = _build_profile_shapes()
+
+
 def _localize_context(value: Any) -> Any:
     if value == ODRL_CONTEXT:
         return LOCAL_CONTEXT
     if isinstance(value, list):
         return [_localize_context(item) for item in value]
+    if isinstance(value, dict):
+        return value
     if isinstance(value, str):
         raise ValueError(f"remote @context {value!r} is not bundled; refusing to fetch")
     return value
+
+
+def _has_core_context(ctx: Any) -> bool:
+    if ctx == ODRL_CONTEXT:
+        return True
+    if isinstance(ctx, list):
+        return any(item == ODRL_CONTEXT for item in ctx) and all(
+            item == ODRL_CONTEXT or isinstance(item, dict) for item in ctx
+        )
+    return False
 
 
 def jsonld_to_graph(doc: dict[str, Any]) -> rdflib.Graph:
@@ -141,7 +171,7 @@ def validate_odrl(doc: Any) -> tuple[bool, list[str]]:
     """
     if not isinstance(doc, dict):
         return False, ["odrl document must be an object"]
-    if doc.get("@context") != ODRL_CONTEXT:
+    if not _has_core_context(doc.get("@context")):
         return False, [f"@context must be {ODRL_CONTEXT!r}"]
     try:
         graph = jsonld_to_graph(doc)
@@ -152,9 +182,11 @@ def validate_odrl(doc: Any) -> tuple[bool, list[str]]:
     ]
     if not policies:
         return False, [f"type must be one of {sorted(VALID_TYPES)}"]
+    has_profile = any(graph.value(p, _ODRL.profile) is not None for p in policies)
+    shapes = _PROFILE_SHAPES if has_profile else _FULL_SHAPES
     conforms, results, _ = shacl_validate(
         graph,
-        shacl_graph=_FULL_SHAPES,
+        shacl_graph=shapes,
         inference="none",
         abort_on_first=False,
         allow_warnings=False,
