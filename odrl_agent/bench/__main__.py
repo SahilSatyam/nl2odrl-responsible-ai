@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -55,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
                      help="'regression' fails only on the baseline comparison (needs --baseline)")
     run.add_argument("--out", help="write the JSON report here")
     run.add_argument("--freeze", help="live only: write this run as the frozen baseline")
+    run.add_argument(
+        "--jury",
+        action="store_true",
+        help="live only: run K=2 LLM jurors for semantic telemetry (not a gate)",
+    )
     args = ap.parse_args(argv)
 
     if args.cmd == "generate":
@@ -92,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         def factory():
             return oracle.oracle_llm(everything, args.mutant)
 
+        if args.jury:
+            print("--jury is ignored in offline mode", file=sys.stderr)
         results = runner.run_all(cases, factory, workers=args.workers)
     else:
         from odrl_agent.adapter import LlmConfig
@@ -103,11 +111,13 @@ def main(argv: list[str] | None = None) -> int:
             print("live mode needs LLAMA_BASE_URL and LLAMA_API_KEY", file=sys.stderr)
             return 2
         model = DEFAULT_MODEL
+        use_jury = args.jury or os.environ.get("BENCH_JURY") == "1"
         results = runner.run_all(
             cases,
             lambda: StructuredLlm.from_config(config),
             model=model,
             workers=args.workers,
+            jury=use_jury,
         )
     baseline = json.loads(Path(args.baseline).read_text("utf-8")) if args.baseline else None
     if args.enforce == "regression" and baseline is None:

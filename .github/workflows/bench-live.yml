@@ -18,6 +18,8 @@ on:
       - "odrl_agent/pipeline.py"
       - "prompts/**"
       - "benchmarks/v1/pins.json"
+      - "odrl_agent/bench/jury.py"
+      - "odrl_agent/bench/runner.py"
 
 concurrency:
   group: bench-live-${{ github.ref }}
@@ -29,6 +31,7 @@ jobs:
     timeout-minutes: 90
     env:
       PYTHONPATH: .
+      BENCH_JURY: "1"
       LLAMA_API_KEY: ${{ secrets.LLAMA_API_KEY }}
       LLAMA_BASE_URL: ${{ secrets.LLAMA_BASE_URL }}
     steps:
