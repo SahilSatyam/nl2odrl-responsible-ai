@@ -98,7 +98,6 @@ function ModelSetupDialog({ initial, onClose, onSaved }: { initial: ModelSetting
   const [strongModel, setStrongModel] = useState(initial?.strong_model || '');
   const [maxTokens, setMaxTokens] = useState(initial?.max_tokens || '');
   const [apiKey, setApiKey] = useState('');
-  const [studioKey, setStudioKey] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const keyReady = Boolean(apiKey.trim() || initial?.api_key_set);
@@ -107,7 +106,6 @@ function ModelSetupDialog({ initial, onClose, onSaved }: { initial: ModelSetting
   const save = useCallback(async () => {
     setSaving(true); setError('');
     try {
-      if (studioKey.trim()) await api.login(studioKey.trim());
       const s = await api.saveSettings({
         base_url: baseUrl.trim(),
         model: model.trim(),
@@ -119,7 +117,7 @@ function ModelSetupDialog({ initial, onClose, onSaved }: { initial: ModelSetting
       onClose();
     } catch (e) { setError(e instanceof Error ? e.message : 'save failed'); }
     finally { setSaving(false); }
-  }, [baseUrl, model, strongModel, apiKey, tokens, studioKey, onSaved, onClose]);
+  }, [baseUrl, model, strongModel, apiKey, tokens, onSaved, onClose]);
   return (
     <div className="overlay" onClick={onClose} role="presentation">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="setup-title" onClick={(e) => e.stopPropagation()}>
@@ -131,7 +129,6 @@ function ModelSetupDialog({ initial, onClose, onSaved }: { initial: ModelSetting
         <label className="field">Stronger model (optional; used for complex policies and repairs)<input type="text" value={strongModel} onChange={(e) => setStrongModel(e.target.value)} placeholder="Leave empty to use the model above" autoComplete="off" spellCheck={false} /></label>
         <label className="field">Max output tokens per call (optional, 1–128000)<input type="text" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="8000" inputMode="numeric" /></label>
         <p className="status">The endpoint must speak the OpenAI chat-completions API and support JSON-schema structured output.</p>
-        <label className="field">Studio API key (signs you in with a secure cookie; never stored in the browser)<input type="password" value={studioKey} onChange={(e) => setStudioKey(e.target.value)} placeholder="Leave empty on a local server" autoComplete="off" /></label>
         {error ? <p className="status" role="alert">{error}</p> : null}
         <div className="row">
           <button className="btn primary" disabled={saving || !baseUrl.trim() || !model.trim() || !keyReady || !tokensOk} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>
@@ -223,7 +220,6 @@ function RunView({ focusKey, onConsumed }: { focusKey: string | null; onConsumed
       ['Tokens', u.total_tokens ? `${fmt(u.prompt_tokens)} in / ${fmt(u.completion_tokens)} out` : 'endpoint hid tokens'],
       ['Saves', String(snap.saves.length)],
       ['Chain', snap.chain_ok === true ? 'verified' : snap.chain_ok === false ? 'BROKEN' : 'pending'],
-      ['Tenant', snap.tenant || 'local'],
       ['Wall', `${Number(snap.wall_seconds || 0).toFixed(1)}s`],
     ] as [string, string][];
   }, [snap]);

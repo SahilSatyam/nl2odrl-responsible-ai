@@ -32,8 +32,10 @@ from pydantic import ValidationError
 from odrl_agent import db as db_module
 from odrl_agent.compiler import CompileError, compile_ir
 from odrl_agent.ir import PolicyIR
+from odrl_agent.kb import ground_constraints
 from odrl_agent.odrl import contains_attacker_grant, validate_odrl
-from odrl_agent.reasoning import analyze
+from odrl_agent.positions import OPEN_BEHAVIOUR_REASON
+from odrl_agent.reasoning import UNKNOWN_CONSTRAINT, analyze
 
 PUBLICATIONS_SQL = (
     "CREATE TABLE IF NOT EXISTS nl2odrl_publications ("
@@ -157,6 +159,7 @@ def review_draft(
         ) from exc  # fmt: skip
     grounded, span_violations = resolve_spans(ir, source)
     grounded, gate = Grounder().ground(grounded, source)
+    grounded = ground_constraints(grounded)
     widened: list[str] = []
     if edited_ir is not None and isinstance(draft.get("ir"), dict):
         try:
@@ -171,14 +174,21 @@ def review_draft(
         return Review(None, grounded.model_dump(mode="json"), False, [f"compile: {exc}"])
     valid, errors = validate_odrl(doc)
     findings = analyze(grounded)
-    alerts = list(span_violations) + gate.messages()
+    blocking_conflicts = findings.blocking_messages()
+    unknown_alerts = [
+        f"reasoning: {f.code} {f.path}: {f.detail}"
+        for f in findings.unknown
+    ]
+    alerts = list(span_violations) + gate.messages() + unknown_alerts
+    if grounded.behaviour == "open":
+        alerts.append(OPEN_BEHAVIOUR_REASON)
     alerts += [f"ambiguity: {a.kind}: {a.description}" for a in grounded.ambiguities]
     alerts += [f"assumption: {a.field}={a.assumed_value}" for a in grounded.assumptions]
     if edited_ir is None:
         alerts += [f"dropped rule: {r.get('action')} -> {r.get('assignee')}"
                    for r in draft.get("dropped_rules") or []]  # fmt: skip
     return Review(
-        doc, grounded.model_dump(mode="json"), valid, errors, findings.messages(), alerts, widened
+        doc, grounded.model_dump(mode="json"), valid, errors, blocking_conflicts, alerts, widened
     )
 
 
@@ -187,7 +197,6 @@ def decide(
     *,
     run_key: str,
     events: list[dict[str, Any]],
-    reviewer_fp: str,
     decision: str,
     reason: str,
     edited_ir: dict[str, Any] | None = None,
@@ -230,7 +239,7 @@ def decide(
             " widening_json, alerts_json, doc_json, ir_json, created_at)"
             " VALUES (?,?,?,?,?,?,?,?,?,?)",
             (
-                run_key, decision, reason.strip(), reviewer_fp, 1 if decision == "edit" else 0,
+                run_key, decision, reason.strip(), "local", 1 if decision == "edit" else 0,
                 json.dumps(review.widening if review else []),
                 json.dumps(review.alerts if review else []),
                 json.dumps(review.doc, sort_keys=True) if review else None,
@@ -260,24 +269,16 @@ def decide(
 
 
 def list_drafts(
-    conn: Any, scope: str | None, *, include_decided: bool = False, limit: int = 100
+    conn: Any, *, include_decided: bool = False, limit: int = 100
 ) -> list[dict[str, Any]]:
-    """Held drafts, newest first; ``scope`` is a tenant fingerprint or ``None`` (all)."""
+    """Held drafts, newest first."""
     ensure_tables(conn)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS nl2odrl_run_tenants ("
-        "run_key TEXT PRIMARY KEY, key_fp TEXT NOT NULL, created_at TEXT NOT NULL)"
-    )
     query = (
         "SELECT r.run_key, r.created_at, r.nl_text, e.detail_json, p.decision"
         " FROM runs r JOIN events e ON e.run_key = r.run_key AND e.phase = 'run_end'"
         " LEFT JOIN nl2odrl_publications p ON p.run_key = r.run_key"
-        " LEFT JOIN nl2odrl_run_tenants t ON t.run_key = r.run_key"
     )
     clauses, args = [], []
-    if scope is not None:
-        clauses.append("t.key_fp = ?")
-        args.append(scope)
     if not include_decided:
         clauses.append("p.run_key IS NULL")
     if clauses:
