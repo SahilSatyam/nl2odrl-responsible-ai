@@ -282,6 +282,6 @@ def test_pipeline_emit_normal_form_flag_trace_and_canonical_snapshot(monkeypatch
         '{"action":"read","assignee":"urn:nl2odrl:party:research-team",'
         '"constraint":[{"leftOperand":"count","operator":"gt","rightOperand":{"@type":"http://www.w3.org/2001/XMLSchema#integer","@value":"10"},"type":"Constraint"}],'
         '"target":"urn:nl2odrl:asset:dataset-7","type":"Permission"}],'
-        '"type":"Set","uid":"urn:nl2odrl:policy:fc2e128bc93d2ef0"}'
+        '"type":"Set","uid":"urn:nl2odrl:policy:7d8b154165463638"}'
     )
     assert canonical_json(doc) == expected_canonical

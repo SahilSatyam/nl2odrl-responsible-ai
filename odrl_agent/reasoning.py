@@ -53,6 +53,27 @@ DEONTIC_CONFLICT = "DEONTIC_CONFLICT"
 HIERARCHY_CONFLICT = "ACTION_HIERARCHY_CONFLICT"
 OBLIGATION_CONFLICT = "OBLIGATION_PROHIBITED"
 
+#: ODRL actions that denote compliance, provenance, privacy, or remedial duties
+#: rather than primary functional resource access. In ``schemas/odrl-2.2.ttl``
+#: these sit under ``odrl:includedIn odrl:use``, so a broad ``use`` prohibition
+#: must not transitively swallow them unless the compliance action itself is
+#: prohibited.
+COMPLIANCE_ACTIONS: frozenset[str] = frozenset({
+    "acceptTracking",
+    "anonymize",
+    "archive",
+    "attribute",
+    "compensate",
+    "delete",
+    "ensureExclusivity",
+    "inform",
+    "nextPolicy",
+    "obtainConsent",
+    "reviewPolicy",
+    "uninstall",
+    "watermark",
+})
+
 Verdict3 = Literal["sat", "unsat", "unknown"]
 
 
@@ -505,6 +526,32 @@ def _duty_constraints(duty: Any) -> list:
     return out
 
 
+def _prohibition_covers(
+    prohib: RuleIR,
+    target_action: str,
+    *,
+    is_duty: bool,
+    unconditional_only_for_hierarchy: bool = True,
+) -> bool:
+    """True when ``prohib`` covers ``target_action``.
+
+    * Exact action equality always applies (functional rules and duties).
+    * Compliance duties/actions are exempt from broad ``includedIn``
+      inheritance (e.g. ``prohibit use`` never forbids ``attribute``).
+    * Unconditional functional prohibitions (e.g. ``prohibit use`` with no
+      narrowing constraints) conflict with narrower functional permissions
+      (e.g. ``permit read``); constrained functional prohibitions act as
+      carve-outs handled by ``carve()`` and ``enforce()``.
+    """
+    if prohib.action == target_action:
+        return True
+    if is_duty or target_action in COMPLIANCE_ACTIONS:
+        return False
+    if unconditional_only_for_hierarchy and (prohib.constraints or prohib.action_refinements):
+        return False
+    return includes(prohib.action, target_action)
+
+
 def analyze(ir: PolicyIR, kbs: Mapping[str, OperandKB] | None = None) -> ReasoningReport:
     """Run every check on ``ir``; findings are empty for a consistent policy."""
     active_kbs = DEFAULT_KBS if kbs is None else kbs
@@ -562,13 +609,16 @@ def analyze(ir: PolicyIR, kbs: Mapping[str, OperandKB] | None = None) -> Reasoni
         if perm.modality != "permission":
             continue
         for j, prohib in enumerate(grounded_ir.rules):
-            if prohib.modality != "prohibition" or prohib.action != perm.action:
+            if prohib.modality != "prohibition":
+                continue
+            if not _prohibition_covers(prohib, perm.action, is_duty=False):
                 continue
             verdict = overlap_verdict(perm, prohib)
+            code = DEONTIC_CONFLICT if prohib.action == perm.action else HIERARCHY_CONFLICT
             if verdict == "sat":
                 report.findings.append(
                     Finding(
-                        DEONTIC_CONFLICT,
+                        code,
                         f"permission {perm.action!r} (rule {i}) overlaps prohibition "
                         f"{prohib.action!r} (rule {j})",
                         [i, j],
@@ -586,24 +636,28 @@ def analyze(ir: PolicyIR, kbs: Mapping[str, OperandKB] | None = None) -> Reasoni
                     )
                 )
 
-    obligations: list[tuple[int, str, RuleIR | Any, str | None, list]] = []
+    obligations: list[tuple[int, str, RuleIR | Any, str | None, list, bool]] = []
 
     def collect_duties(rule_idx: int, rule: RuleIR, duties: list) -> None:
         for duty in duties:
             obligations.append(
-                (rule_idx, duty.action, duty, duty.target or rule.target, _duty_constraints(duty))
+                (rule_idx, duty.action, duty, duty.target or rule.target, _duty_constraints(duty), True)
             )
             if getattr(duty, "consequences", None):
                 collect_duties(rule_idx, rule, duty.consequences)
 
     for i, rule in enumerate(grounded_ir.rules):
         if rule.modality == "obligation":
-            obligations.append((i, rule.action, rule, rule.target, list(rule.constraints)))
+            obligations.append(
+                (i, rule.action, rule, rule.target, list(rule.constraints) + list(rule.action_refinements), False)
+            )
         collect_duties(i, rule, rule.duties)
-    for i, action, who, target, constraints in obligations:
+    for i, action, who, target, constraints, is_duty in obligations:
         assignee = getattr(who, "assignee", None) or grounded_ir.assignee
         for j, prohib in enumerate(grounded_ir.rules):
-            if prohib.modality != "prohibition" or prohib.action != action:
+            if prohib.modality != "prohibition":
+                continue
+            if not _prohibition_covers(prohib, action, is_duty=is_duty):
                 continue
             if not (_same(target, prohib.target) and _same(assignee, _assignee(prohib, grounded_ir))):
                 continue

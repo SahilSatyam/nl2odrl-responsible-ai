@@ -258,6 +258,8 @@ def _rule_matches_context(
     context: Mapping[str, Any],
     kbs: Mapping[str, OperandKB],
     now: datetime | date | str | None,
+    *,
+    match_action: bool = True,
 ) -> bool:
     if "assignee" in context:
         rule_assignee = rule.get("assignee") or doc.get("assignee")
@@ -267,7 +269,7 @@ def _rule_matches_context(
         rule_target = rule.get("target")
         if rule_target is not None and _entity_key(str(rule_target)) != _entity_key(str(context["target"])):
             return False
-    if "action" in context:
+    if match_action and "action" in context:
         req_action = str(context["action"])
         if not includes(_action_name(rule), req_action):
             return False
@@ -334,7 +336,7 @@ def enforce(
             continue
         action = _action_name(perm)
         requested_action = str(ctx["action"]) if "action" in ctx else action
-        if action in prohibited or requested_action in prohibited:
+        if any(includes(p_act, action) or includes(p_act, requested_action) for p_act in prohibited):
             continue
         if handlers and action in handlers:
             result = _invoke_handler(handlers[action], perm, ctx)
@@ -345,3 +347,76 @@ def enforce(
             if isinstance(duty, Mapping):
                 decisions.append((_action_name(duty), "pending_precondition"))
     return decisions
+
+
+def enforce_with_audit(
+    doc: dict[str, Any],
+    ir: PolicyIR,
+    context: Mapping[str, Any] | None = None,
+    *,
+    handlers: Mapping[str, Callable[..., Any]] | None = None,
+    kbs: Mapping[str, OperandKB] | None = None,
+    now: datetime | date | str | None = None,
+) -> dict[str, Any]:
+    """Full ODRE + UFO-L runtime evaluation including obligations, breaches, and remedies."""
+    verify_compiled_doc(doc, ir)
+    ctx = dict(context or {})
+    active_kbs = DEFAULT_KBS if kbs is None else kbs
+    decisions = enforce(doc, ir, ctx, handlers=handlers, kbs=active_kbs, now=now)
+
+    obligations: list[dict[str, Any]] = []
+    for obl in doc.get("obligation", []) or []:
+        if not isinstance(obl, Mapping) or not _rule_matches_context(
+            obl, doc, ctx, active_kbs, now, match_action=False
+        ):
+            continue
+        act = _action_name(obl)
+        res = _invoke_handler(handlers[act], obl, ctx) if handlers and act in handlers else "pending_obligation"
+        obligations.append({
+            "action": act,
+            "assignee": obl.get("assignee") or doc.get("assignee"),
+            "status": res,
+        })
+
+    breaches: list[dict[str, Any]] = []
+    remedies: list[dict[str, Any]] = []
+    req_action = str(ctx["action"]) if "action" in ctx else None
+    for idx, prohib in enumerate(doc.get("prohibition", []) or []):
+        if not isinstance(prohib, Mapping):
+            continue
+        if not _rule_matches_context(prohib, doc, ctx, active_kbs, now):
+            continue
+        p_act = _action_name(prohib)
+        if req_action is not None and not includes(p_act, req_action):
+            continue
+        authority = prohib.get("assigner") or doc.get("assigner")
+        breaches.append({"prohibited_action": p_act, "requested_action": req_action, "authority": authority})
+        for rem in prohib.get("remedy", []) or []:
+            if not isinstance(rem, Mapping):
+                continue
+            r_act = _action_name(rem)
+            r_auth = (
+                (rem.get("odrl-l:enforcementAuthority") or {}).get("@id")
+                if isinstance(rem.get("odrl-l:enforcementAuthority"), Mapping)
+                else None
+            ) or authority
+            if not r_auth and idx < len(ir.rules):
+                # Look up authority from IR when core profile did not emit odrl-l JSON-LD key.
+                prohib_rules = [r for r in ir.rules if r.modality == "prohibition"]
+                if idx < len(prohib_rules):
+                    for d in prohib_rules[idx].duties:
+                        if d.role == "remedy" and d.action == r_act and d.authority:
+                            r_auth = d.authority
+                            break
+            remedies.append({
+                "action": r_act,
+                "power_holder": r_auth,
+                "status": "triggered_remedy",
+            })
+
+    return {
+        "decisions": decisions,
+        "obligations": obligations,
+        "breaches": breaches,
+        "remedies": remedies,
+    }

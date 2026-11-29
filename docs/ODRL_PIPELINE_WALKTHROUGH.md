@@ -26,7 +26,7 @@ This guide follows one complex policy sentence through the codebase, from the te
 
 **ODRL** (Open Digital Rights Language) is a W3C standard format for exactly that. An ODRL document says *who* may or must or must not do *what* to *which thing*, under *which conditions*. It is usually written as JSON-LD (a JSON dialect that gives every word a globally unique meaning, explained in the glossary).
 
-**This project** converts the English sentence into an ODRL document. A language model (an LLM) reads the English, but it is treated as an untrusted helper. It never writes ODRL. It only fills in a small, strictly typed form. Ordinary deterministic code then does the rest: it checks the form, grounds source quotes and concepts against finite knowledge bases, compiles the form to ODRL, validates the result against SHACL, checks consistency with Z3, and decides whether the result is safe to publish or needs a human to look at it. Deterministic companion modules can also carve overlapping prohibitions out of permissions, normalise rules, compute UFO-L legal positions, compare two policies, and enforce a compiled policy at runtime.
+**This project** converts the English sentence into an ODRL document. A language model (an LLM) reads the English, but it is treated as an untrusted helper. It never writes ODRL. It only fills in a small, strictly typed form. Ordinary deterministic code then does the rest: it checks the form, grounds fuzzy source quotes and concepts against finite knowledge bases, compiles the form to ODRL, validates the result against SHACL, checks consistency with Z3, evaluates semantic fidelity against the compiled RDF graph, instantiates UFO-L legal positions, and decides whether the result is safe to publish or needs a human to look at it. Deterministic companion modules can also carve overlapping prohibitions out of permissions, normalise rules (including $NS(P, V) \setminus NS(F, V)$ deontic elimination), compare two policies, and enforce a compiled policy (with obligations and triggered remedies) at runtime.
 
 The reason for this design: an LLM that writes ODRL directly sometimes grants *more* access than the sentence said. In access control, granting too much is the failure that matters.
 
@@ -54,26 +54,26 @@ flowchart TD
     RC --> CV["pipeline.py: convert()<br/>the stage loop"]
 
     CV --> S1["1 ingest<br/>trim text"]
-    S1 --> S1B["1b rewrite (if needed)<br/>extractor.inline_references / Extractor.rewrite"]
-    S1B --> S2["2 classify + decompose<br/>extractor.classify / Extractor.decompose<br/>LLM call, only for COMPLEX text"]
-    S2 --> S3["3 extract<br/>Extractor.extract (base + prompts/oses/*.md)<br/>LLM call to PolicyIR"]
-    S3 --> S4["4 schema check<br/>ir.py: PolicyIR via Pydantic"]
-    S4 --> S5["5 ground spans + KB<br/>pipeline.ground + kb.ground_constraints"]
-    S5 --> S6["6 compile<br/>compiler.py: compile_ir"]
-    S6 --> S7["7 SHACL verify<br/>odrl.py: validate_odrl"]
-    S7 --> S8["8 reason with Z3 + KB<br/>reasoning.py: analyze (exact-action + 3-valued)"]
-    S8 -- "violations and repairs left" --> RP["9 repair<br/>Extractor.repair + SCR_RULES<br/>shrink-only, at most 2"]
+    S1 --> S1B["1b rewrite (if needed)<br/>extractor.inline_references (multi-sentence/§ DAG)<br/>or Extractor.rewrite"]
+    S1B --> S2["2 classify + decompose / split<br/>classify + classify_route (SIMPLE | PARALLEL | RECURSIVE)<br/>Extractor.decompose or split_semantic_units"]
+    S2 --> S3["3 extract<br/>Extractor.extract / extract_parallel<br/>OSES prompts + wire_schema(profile)"]
+    S3 --> S4["4 schema check<br/>ir.py: PolicyIR v1.3 + profiles.py"]
+    S4 --> S5["5 ground spans + KB<br/>grounder.locate_span (fuzzy) + kb.ground_constraints"]
+    S5 --> S6["6 compile<br/>compiler.py: compile_ir (JSON-LD + RDF)"]
+    S6 --> S7["7 SHACL verify<br/>odrl.py: validate_odrl (_FULL_SHAPES / _PROFILE_SHAPES)"]
+    S7 --> S8["8 reason with Z3 + KB<br/>reasoning.py: analyze (COMPLIANCE_ACTIONS + 3-valued)"]
+    S8 -- "violations / omissions and repairs left" --> RP["9 repair<br/>Extractor.repair + path-aware SCR_RULES<br/>shrink-only (or reflection restore), at most 2"]
     RP --> S5
-    S8 -- "clean, or repairs used up" --> GR["10 grounding gate + optional passes<br/>grounder.py: Grounder.ground<br/>optional carve() / normalise()"]
-    GR --> DR["11 draft + status<br/>PolicyDraft"]
+    S8 -- "clean, or repairs used up" --> GR["10 grounding gate + passes<br/>Grounder.ground + optional carve() / normalise()<br/>positions.report() + reflect.evaluate_fidelity()"]
+    GR --> DR["11 draft + status<br/>PolicyDraft (positions, reflection, alerts)"]
     DR --> PG{"auto_publish?"}
     PG -- "yes: status ready" --> PUB["_publish()<br/>validate, read, re-read, write once"]
-    PG -- "no: needs_review" --> REV["Review queue<br/>GET /api/drafts<br/>publish.py: decide()"]
+    PG -- "no: needs_review" --> REV["Review queue<br/>GET /api/drafts<br/>publish.py: decide(override_conflicts)"]
     REV -- "approve or edit" --> OUT
     PUB --> OUT["Published ODRL JSON-LD"]
 
-    OUT -.-> ENF["enforce.py: enforce()<br/>runtime Usage Decisions"]
-    DR -.-> POS["positions.py: report()<br/>UFO-L legal positions"]
+    OUT -.-> ENF["enforce.py: enforce() / enforce_with_audit()<br/>runtime Usage Decisions + obligations + remedies"]
+    DR -.-> POS["positions.py: report()<br/>UFO-L legal positions + Power authority"]
     DR -.-> CMP["compare.py: compare()<br/>asymmetric containment"]
 
     SH[("schemas/<br/>odrl-2.2.jsonld<br/>odrl-2.2-shapes.ttl<br/>odrl-2.2.ttl")] -.-> S6
@@ -84,25 +84,26 @@ flowchart TD
 
 Two rules shape the whole diagram:
 
-1. **The model is called only inside `extractor.py`:** `rewrite` (only when implicit cross-references appear), `decompose` (only for complex text), `extract`, and `repair` (plus a narrow `slot_fill` backstop if a non-empty text yields zero rules and zero ambiguities). Every other box is plain deterministic code, with no model and no network.
-2. **Nothing is published unless every check is clean.** Any ambiguity, assumption, ungrounded entity, unknown constraint, open-world policy, or conflict sends the draft to a human.
+1. **The model is called only inside `extractor.py`:** `rewrite` (only when implicit cross-references appear), `decompose` / `split_semantic_units` (only for complex/parallel text), `extract` / `extract_parallel`, and `repair` (plus a narrow `slot_fill` backstop if a non-empty text yields zero rules and zero ambiguities). Every other box is plain deterministic code, with no model and no network.
+2. **Nothing is published unless every check is clean.** Any ambiguity, assumption, ungrounded entity, unknown constraint, open-world policy, reflection omission (when `enable_reflection_gate=True`), or conflict sends the draft to a human.
 
 ### Where the files live
 
 | Concern | File |
 |---|---|
-| HTTP entry | `odrl_agent/app.py` (`POST /api/convert`), `odrl_agent/web.py` (`RunRegistry`, `build_inline_run`) |
-| Stage orchestration | `odrl_agent/pipeline.py` (`run_conversion`, `convert`) |
-| Model prompts, inlining, SCR | `odrl_agent/extractor.py` (`Extractor`, `inline_references`, `SCR_RULES`), `prompts/oses/*.md`, `odrl_agent/llm.py` (`StructuredLlm`) |
-| The typed form | `odrl_agent/ir.py` (`PolicyIR`, `IR_VERSION = "1.2"`) |
-| Entity & least-privilege checks | `odrl_agent/grounder.py` (`Grounder`) |
-| Offline knowledge bases | `odrl_agent/kb.py` (`SPATIAL_KB`, `PURPOSE_KB`, `ground_constraints`) |
+| HTTP entry | `odrl_agent/app.py` (`POST /api/convert`, `POST /api/runs/{key}/publish`), `odrl_agent/web.py` (`RunRegistry`, `build_inline_run`) |
+| Stage orchestration | `odrl_agent/pipeline.py` (`run_conversion`, `convert`, `PolicyDraft`) |
+| Model prompts, routing, inlining, SCR | `odrl_agent/extractor.py` (`Extractor`, `classify_route`, `inline_references`, `split_semantic_units`, `extract_parallel`, `SCR_RULES`), `prompts/oses/*.md`, `odrl_agent/llm.py` (`StructuredLlm`) |
+| The typed form & profiles | `odrl_agent/ir.py` (`PolicyIR`, `IR_VERSION = "1.3"`), `odrl_agent/profiles.py` (`PROFILES`, `actions_for`, `operands_for`) |
+| Entity, fuzzy span & least-privilege checks | `odrl_agent/grounder.py` (`Grounder`, `locate_span`, `canonical_with_offsets`) |
+| Offline knowledge bases | `odrl_agent/kb.py` (`SPATIAL_KB`, `PURPOSE_KB`, `LANGUAGE_KB`, `ground_constraints`) |
 | IR to ODRL | `odrl_agent/compiler.py` (`compile_ir`, `compile_doc`) |
-| Validation | `odrl_agent/odrl.py` (`validate_odrl`) |
-| Logic & KB checks | `odrl_agent/reasoning.py` (`analyze`, `check_satisfiable`) |
-| Permission carving & normal form | `odrl_agent/carve.py` (`carve`), `odrl_agent/normalise.py` (`normalise`) |
-| Legal positions, compare, enforce | `odrl_agent/positions.py` (`report`), `odrl_agent/compare.py` (`compare`), `odrl_agent/enforce.py` (`enforce`) |
-| Human review & trace gates | `odrl_agent/publish.py` (`decide`, `review_draft`), `odrl_agent/verifiers.py` (`ODRL_GATE_IDS`) |
+| Validation | `odrl_agent/odrl.py` (`validate_odrl`, `_FULL_SHAPES`, `_PROFILE_SHAPES`) |
+| Logic & KB checks | `odrl_agent/reasoning.py` (`analyze`, `check_satisfiable`, `COMPLIANCE_ACTIONS`) |
+| Semantic reflection loop | `odrl_agent/reflect.py` (`extract_nl_checkpoints`, `project_rdf_checkpoints`, `evaluate_fidelity`) |
+| Permission carving & normal form | `odrl_agent/carve.py` (`carve`), `odrl_agent/normalise.py` (`normalise`, `normalise_canonical`) |
+| Legal positions, compare, enforce | `odrl_agent/positions.py` (`report`), `odrl_agent/compare.py` (`compare`), `odrl_agent/enforce.py` (`enforce`, `enforce_with_audit`) |
+| Human review & trace gates | `odrl_agent/publish.py` (`decide`, `review_draft`, `FATAL_FINDING_CODES`, `OVERRIDABLE_CONFLICT_CODES`), `odrl_agent/verifiers.py` (`ODRL_GATE_IDS`) |
 | ODRL vocabulary and rules | `schemas/odrl-2.2.jsonld`, `schemas/odrl-2.2-shapes.ttl`, `schemas/odrl-2.2.ttl` |
 
 ---
@@ -175,36 +176,24 @@ if not source:                                              # nothing to convert
 
 **What it does:** Before splitting or extracting, `pipeline.convert()` runs `inline_references(source)` (`enable_rewrite=True` by default):
 
-- If the text contains explicit pointers like `Section 2` or `Article 5` whose definitions appear in the same text, `inline_references()` appends `[Inlined Section 2: ...]` into a working copy (`working_source`) without any model call (`path="deterministic"`).
+- If the text contains explicit pointers like `Section 2`, `Article 5`, `Clause 1`, or `§ 4` whose definitions appear in the same text, `inline_references()` captures full multi-sentence section blocks (including chained definitions with cycle protection) and appends `[Inlined Section 2: ...]` into a working copy (`working_source`) without any model call (`path="deterministic"`).
 - If an explicit pointer has no matching definition (`"see Section 9"`), it sets `unresolved_refs` (`path="unresolved"`), which attaches an `unresolved_reference` ambiguity without spending an extra model call.
-- If there are implicit pointers like `"as defined above"` or `"the foregoing"`, `Extractor.rewrite()` makes one fast-model call and drops any returned clause that is not an exact substring of the source (`path="dangling_implicit"`).
+- If there are implicit pointers like `"as defined above"` or `"the foregoing"`, `Extractor.rewrite()` makes one fast-model call and recovers matching spans via `locate_span()` (`path="dangling_implicit"`). Both `working_source` and `extract_clauses` are preserved if the empty-extract retry fires.
 
 Our running example has no cross-references (`path == "none"`), so this step leaves the text untouched and writes no trace entry.
 
 ---
 
-### Stage 2: Classify, then decompose
+### Stage 2: Classify, then decompose or semantic-split
 
-**Where it lives:** `odrl_agent/extractor.py` → `classify()`, `split_sentences()`, `Extractor.decompose()`.
+**Where it lives:** `odrl_agent/extractor.py` → `classify()`, `classify_route()`, `split_sentences()`, `Extractor.decompose()`, `Extractor.split_semantic_units()`.
 
-**What it does:** Decides whether the text is simple or complex using a plain regular expression and a sentence count. No model is involved in that decision. Complex text gets one extra, cheap model call that splits it into **clause groups**, one per independent rule, which makes the next step more accurate.
+**What it does:** Decides whether the text is `SIMPLE` or `COMPLEX` (`classify()`), alongside a 3-way AgentODRL structural route `classify_route()` (`SIMPLE` | `PARALLEL` | `RECURSIVE`). No model is involved in routing.
 
-```python
-# Words that usually mean the text carries more than one rule or an exception.
-_COMPLEX_MARKERS = re.compile(
-    r"\b(unless|except|provided that|but|however|...|must not|may not|prohibited|forbidden|...)\b",
-    re.IGNORECASE)
+- In standard mode (`enable_parallel_workers=False`), `COMPLEX` text gets one `Extractor.decompose()` call that splits it into verbatim **clause groups**, recovering minor typography/whitespace shifts via `locate_span()` and falling back to `split_sentences()` if malformed.
+- When `enable_parallel_workers=True` and `route_3way == "PARALLEL"`, `Extractor.split_semantic_units()` (`SEMANTIC_SPLIT_PROMPT`) splits along shifts in Target Asset, Assigner–Assignee pair, or Licensing Tier/Purpose so Stage 3 can extract units concurrently via `extract_parallel()`.
 
-def classify(text: str) -> str:
-    sentences = split_sentences(text)
-    markers = len(_COMPLEX_MARKERS.findall(text))
-    # 4+ sentences, or 2+ markers, or (2+ sentences and 1+ marker) -> COMPLEX
-    if len(sentences) >= 4 or markers >= 2 or (len(sentences) >= 2 and markers >= 1):
-        return "COMPLEX"
-    ...
-```
-
-Our text has two sentences and one marker. "provided that" does not match (the text says "provided they"), but "prohibited" does. Two or more sentences plus one marker is enough, so the real run printed `COMPLEX` and the decompose call happens. `Extractor.decompose` asks the model for `{"clauses": [...]}`, then **discards any clause that is not an exact substring of the source**. A model cannot invent text this way. If the reply is malformed it falls back to the plain sentence splitter.
+Our text has two sentences and one marker (`"prohibited"`), so `classify()` returns `COMPLEX`, `classify_route()` returns `PARALLEL`, and `decompose` splits it into 2 clauses.
 
 **Input:** the 362-character text.
 **Output:**
@@ -216,7 +205,7 @@ Our text has two sentences and one marker. "provided that" does not match (the t
 ]}
 ```
 
-Trace entry: `decompose {"route": "COMPLEX", "clauses": 2}`.
+Trace entry: `decompose {"route": "COMPLEX", "route_3way": "PARALLEL", "clauses": 2}`.
 
 ---
 
@@ -244,12 +233,13 @@ body = {"model": model, "messages": messages,
                             "json_schema": {"name": schema_name, "schema": schema, "strict": False}}}
 ```
 
-**What is the "IR"?** `PolicyIR` (`IR_VERSION = "1.2"`, where IR means *intermediate representation*) is a small Pydantic model, a Python class that validates data when you create it. It is flat and simple on purpose, so a model can fill it in reliably. It is *not* ODRL. It has no JSON-LD syntax and no `@context`. The pieces that matter for our example:
+**What is the "IR"?** `PolicyIR` (`IR_VERSION = "1.3"`, where IR means *intermediate representation*) is a small Pydantic model, a Python class that validates data when you create it. It is flat and simple on purpose, so a model can fill it in reliably. It is *not* ODRL. It has no JSON-LD syntax and no `@context`. The pieces that matter for our example:
 
 ```python
 class PolicyIR(_Model):
-    ir_version: Literal["1.0", "1.1", "1.2"] = IR_VERSION
+    ir_version: Literal["1.0", "1.1", "1.2", "1.3"] = IR_VERSION
     policy_type: Literal["Set", "Offer", "Agreement"] = "Set"
+    profile: str = "core"     # "core" or registered profiles: "cc", "dpv", "odrl-l", "dataspace"
     behaviour: Literal["closed", "open"] = "closed"
     action_closure: Literal["none", "permissions_only"] = "permissions_only"
     conflict_strategy: Literal["perm", "prohibit", "invalid"] | None = None
@@ -261,7 +251,7 @@ class PolicyIR(_Model):
 
 class RuleIR(_Model):
     modality: Literal["permission", "prohibition", "obligation"]
-    action: Action            # a Literal of the 41 ODRL 2.2 action names
+    action: str               # validated against profile's allowed actions (41 core actions by default)
     action_refinements: list[ConstraintNode] = []
     target: str | None
     constraints: list[ConstraintNode] = []
@@ -270,18 +260,19 @@ class RuleIR(_Model):
     strong: bool = False
 
 class DutyIR(_Model):
-    action: Action
+    action: str
     role: Literal["precondition", "obligation", "remedy", "consequence"] = "precondition"
     target: str | None = None
+    authority: str | None = None              # optional UFO-L Power holder for remedies
     constraints: list[ConstraintNode] = []
     deadline: ConstraintIR | None = None
     consequences: list[DutyIR] = []
 
 class ConstraintIR(_Model):
-    left_operand: LeftOperand   # what is measured: spatial, dateTime, purpose, count ...
-    operator: Operator          # eq, lteq, gt, isPartOf, isA, isAnyOf ...
-    right_operand: str          # the surface value, as text
-    value_type: ValueType       # string, date, dateTime, integer, duration ...
+    left_operand: str         # validated against profile operands (spatial, dateTime, purpose, ...)
+    operator: str             # eq, lteq, gt, isPartOf, isA, isAnyOf ...
+    right_operand: str        # the surface value, as text
+    value_type: ValueType     # string, date, dateTime, integer, duration ...
     right_concepts: list[str] = []  # left [] by the model; populated deterministically by kb.py
 ```
 
@@ -346,7 +337,7 @@ Note the **assumption** and the **ambiguity**. The vocabulary has no "analyze" a
 
 **Where it lives:** `extractor.parse_ir()` calls `PolicyIR.model_validate(raw)`; the rules are in `odrl_agent/ir.py`.
 
-**What it does:** Pydantic checks the reply. An action not in the 41-name list, an unknown operand, an ordering operator (`gt`, `lteq`) on a string, a date that is not a real date, a `precondition` duty on a prohibition (prohibitions accept only `role="remedy"`, obligations only `role="consequence"`), or an `Agreement` with no assignee: each is rejected here, before any ODRL exists.
+**What it does:** Pydantic checks the reply against `PolicyIR` and `odrl_agent/profiles.py`. An action not in the active profile's vocabulary (`core` by default, or `cc`, `dpv`, `odrl-l`, `dataspace`), an unknown operand, an ordering operator (`gt`, `lteq`) on a string, a date that is not a real date, a `precondition` duty on a prohibition (prohibitions accept only `role="remedy"`, obligations only `role="consequence"`), or an `Agreement` with no assignee: each is rejected here, before any ODRL exists.
 
 ```python
 class ConstraintIR(_Model):
@@ -360,7 +351,7 @@ class ConstraintIR(_Model):
             raise ValueError(...)
 ```
 
-This is why "analyze" had to become something else. `Action` is a closed `Literal` type, and `"analyze"` is not in it. A model reply that said `"action": "analyze"` would fail validation and go to the repair loop.
+This is why "analyze" had to become something else. Under the default `"core"` profile, `wire_schema(profile="core")` pins `action` to the 41 ODRL 2.2 action names and `PolicyIR._check` rejects `"analyze"` at validation time, sending off-vocabulary replies to the repair loop.
 
 **Input:** the raw JSON above. **Output:** a validated `PolicyIR` object, or a list of strings like `rules.1.action: Input should be 'use', 'grantUse', ...`. The demo prints `extract {"schema_errors": [], "rules": 4}`.
 
@@ -372,17 +363,19 @@ This is why "analyze" had to become something else. `Action` is a closed `Litera
 
 **What it does:** Two deterministic grounding passes run inside every loop iteration.
 
-*5a, span grounding.* Each rule must cite at least one verbatim quote. `locate()` finds it in the source and records character offsets. A quote that is not in the source is a violation, and a *permission* with no real quote is dropped in Stage 10.
+*5a, fuzzy span grounding.* Each rule must cite at least one quote from the source. `pipeline.locate()` delegates to `grounder.locate_span()`, which searches in three tiers: exact substring match, NFKC/typography-folded match (normalizing smart quotes, en/em dashes, and ligatures while mapping offsets back to the original source), and a bounded token-window `SequenceMatcher` fallback (≥ 0.85 ratio). A quote that still cannot be aligned is a violation, and a *permission* with no grounded quote is dropped in Stage 10.
 
 ```python
-def locate(quote, source):
-    start = source.find(quote)                       # exact match first
+# odrl_agent/grounder.py (locate_span, abridged)
+def locate_span(quote: str, source: str, *, min_token_ratio: float = 0.85) -> tuple[int, int] | None:
+    start = source.find(quote)                       # 1) exact match
     if start >= 0:
         return start, start + len(quote)
-    ...                                              # then case/whitespace-insensitive
+    canon_src, src_offsets = canonical_with_offsets(source)  # 2) NFKC/smart-quote/dash folded
+    ...                                                      # 3) sliding token-window alignment
 ```
 
-*5b, KB constraint grounding.* `ground_constraints()` maps surface strings in `right_operand` to checked-in concept IRIs in `right_concepts` using finite, offline per-operand knowledge bases (`SPATIAL_KB` with mereological containment such as `france <= eu <= europe <= world`, and `PURPOSE_KB` with taxonomic containment and disjointness `commercial _||_ non-commercial`). Unmapped terms (such as an unknown place like `"Bavaria"`) leave `right_concepts` empty, which Stage 8 later flags as `UNKNOWN_CONSTRAINT` rather than inventing a conflict.
+*5b, KB constraint grounding.* `ground_constraints()` maps surface strings in `right_operand` to checked-in concept IRIs in `right_concepts` using finite, offline per-operand knowledge bases (`SPATIAL_KB` with mereological containment such as `france <= eu <= europe <= world`, `PURPOSE_KB` with taxonomic containment and disjointness `commercial _||_ non-commercial`, plus `LANGUAGE_KB` in `EXTENDED_KBS`). Unmapped terms (such as an unknown place like `"Bavaria"`) leave `right_concepts` empty, which Stage 8 later flags as `UNKNOWN_CONSTRAINT` rather than inventing a conflict.
 
 ```python
 # odrl_agent/kb.py (_ground_atom)
@@ -463,9 +456,9 @@ def _rule(rule, index, policy):
     return out
 ```
 
-Action refinements (`RuleIR.action_refinements`) compile into `{"rdf:value": {"@id": "odrl:<action>"}, "refinement": [...]}`; `DutyIR.deadline` appends to the duty's `constraint` list; and `DutyIR.consequences` compile to `consequence`.
+Action refinements (`RuleIR.action_refinements`) compile into `{"rdf:value": {"@id": "odrl:<action>"}, "refinement": [...]}`; `DutyIR.deadline` appends to the duty's `constraint` list; and `DutyIR.consequences` compile to `consequence`. When `ir.profile != "core"`, `compile_doc` attaches profile `@context` bindings and `profile` URIs (and `odrl-l:stronglyPermitted` / `odrl-l:enforcementAuthority` under the `odrl-l` profile).
 
-Top-level assembly in `compile_doc` then groups rules under `permission`, `prohibition` and `obligation` keys, adds `"@context": "http://www.w3.org/ns/odrl.jsonld"`, and creates the policy id: a SHA-256 hash of the IR (minus the `analysis` and `ambiguities` fields), shortened to 16 characters, prefixed with `urn:nl2odrl:policy:`.
+Top-level assembly in `compile_doc` then groups rules under `permission`, `prohibition` and `obligation` keys, adds `"@context": "http://www.w3.org/ns/odrl.jsonld"` (or `[ODRL_CONTEXT, {...}]` for extended profiles), and creates the policy id: a SHA-256 hash of the IR (minus the `analysis` and `ambiguities` fields), shortened to 16 characters, prefixed with `urn:nl2odrl:policy:`.
 
 **How the actions turn into ODRL terms.** The `@context` file maps short names to full IRIs: `"read"` is `odrl:read` (`http://www.w3.org/ns/odrl/2/read`). The compiler writes the short name and JSON-LD expands it. The bundled copy is `schemas/odrl-2.2.jsonld`.
 
@@ -479,12 +472,13 @@ Top-level assembly in `compile_doc` then groups rules under `permission`, `prohi
 
 **Where it lives:** `odrl_agent/odrl.py` → `validate_odrl()`; shapes in `schemas/odrl-2.2-shapes.ttl`.
 
-**What it does:** **SHACL** is a W3C language for describing what a valid graph looks like, for example "every Permission must have exactly one action" or "a Constraint needs a left operand, an operator and a right operand". `pySHACL`, a Python library, runs those shapes against the graph from Stage 6. Everything runs offline against bundled files.
+**What it does:** **SHACL** is a W3C language for describing what a valid graph looks like, for example "every Permission must have exactly one action" or "a Constraint needs a left operand, an operator and a right operand". `pySHACL`, a Python library, runs those shapes against the graph from Stage 6 (`_FULL_SHAPES` for `core` policies, or `_PROFILE_SHAPES` when `odrl:profile` is declared so extended profile actions/operands pass structural SHACL). Everything runs offline against bundled files.
 
 ```python
 def validate_odrl(doc):
     graph = jsonld_to_graph(doc)                       # JSON-LD -> RDF, with the bundled @context
-    conforms, results, _ = shacl_validate(graph, shacl_graph=_FULL_SHAPES,
+    shapes = _PROFILE_SHAPES if has_profile else _FULL_SHAPES
+    conforms, results, _ = shacl_validate(graph, shacl_graph=shapes,
                                           inference="none", abort_on_first=False)
     if conforms:
         return True, []
@@ -504,29 +498,32 @@ Because the compiler builds the document from a validated IR, this check passes 
 **What it does:** **Z3** is a solver from Microsoft Research. You give it logical formulas and it answers whether constraints can hold together. `analyze()` runs three checks using a three-valued verdict (`"sat"`, `"unsat"`, or `"unknown"`):
 
 1. **Unsatisfiable & unknown constraints.** Numeric, date, duration, and KB-grounded set constraints (`spatial`, `purpose`) are encoded in Z3 with operand domain axioms (counts and durations are non-negative; KB concepts obey partial order `<=` and disjointness `_||_`). `dateTime > 2027-01-01 AND dateTime < 2026-01-01` yields `UNSATISFIABLE_CONSTRAINT`. An unmapped concept, ungrounded set operator, `xone` without provably disjoint siblings, or Z3 timeout yields `UNKNOWN_CONSTRAINT` (which holds auto-publication for review without inventing a false conflict).
-2. **Permission vs. prohibition overlap (`DEONTIC_CONFLICT`).** Checks whether a permission and a prohibition on the same target, assignee, and **exact same action** have jointly satisfiable constraints. Unlike earlier versions of the codebase, prohibition checks use **exact action equality** (`prohib.action == perm.action`) rather than `includedIn` inheritance, and setting `conflict_strategy` no longer hides overlaps.
-3. **Duty/obligation vs. prohibition (`OBLIGATION_PROHIBITED`).** Checks whether a duty (precondition or consequence) or standalone obligation requires an **exact action** that is explicitly prohibited on the same target and assignee.
+2. **Permission vs. prohibition overlap (`DEONTIC_CONFLICT` / `ACTION_HIERARCHY_CONFLICT`).** Checks exact-action overlap (`DEONTIC_CONFLICT`) plus **unconditional** broad functional prohibitions along `includedIn` (`ACTION_HIERARCHY_CONFLICT`, e.g. unconditional `prohibit use` vs. `permit read`). Constrained broad prohibitions (like `prohibit use` for `commercial`) act as carve-outs handled by `carve()` and `enforce()`, rather than triggering false hierarchy conflicts, and `conflict_strategy` no longer hides overlaps.
+3. **Duty/obligation vs. prohibition (`OBLIGATION_PROHIBITED`).** `_prohibition_covers()` partitions `COMPLIANCE_ACTIONS` (`attribute`, `delete`, `compensate`, `inform`, `obtainConsent`, `acceptTracking`, `reviewPolicy`, `watermark`, etc.) from functional resource actions. Compliance duties are exempt from `includedIn odrl:use` inheritance and only conflict when the exact duty action itself is prohibited.
 
 ```python
-# odrl_agent/reasoning.py (analyze, abridged)
+# odrl_agent/reasoning.py (_prohibition_covers & analyze, abridged)
 for i, perm in enumerate(grounded_ir.rules):
     if perm.modality != "permission":
         continue
     for j, prohib in enumerate(grounded_ir.rules):
-        if prohib.modality != "prohibition" or prohib.action != perm.action:
+        if prohib.modality != "prohibition":
+            continue
+        if not _prohibition_covers(prohib, perm.action, is_duty=False):
             continue
         verdict = overlap_verdict(perm, prohib)
+        code = DEONTIC_CONFLICT if prohib.action == perm.action else HIERARCHY_CONFLICT
         if verdict == "sat":
-            report.findings.append(Finding(DEONTIC_CONFLICT, ...))
+            report.findings.append(Finding(code, ...))
         elif verdict == "unknown" ...:
             report.findings.append(Finding(UNKNOWN_CONSTRAINT, ...))
 ```
 
 **How our running example behaves now:**
 
-- Permission `read` (rule 0) vs prohibition `distribute` (rule 2) and prohibition `use` (rule 3): different exact actions (`"read" != "distribute"`, `"read" != "use"`).
-- Permission `derive` (rule 1) vs prohibitions `distribute` and `use`: different exact actions.
-- Duties `attribute` and `delete` vs prohibitions `distribute` and `use`: different exact actions.
+- Permission `read` (rule 0) vs prohibition `distribute` (rule 2) and constrained prohibition `use` (rule 3): `distribute` does not include `read`, and `use` is constrained (`purpose isA commercial`), so neither triggers a conflict.
+- Permission `derive` (rule 1) vs prohibitions `distribute` and `use`: same — zero conflicts.
+- Duties `attribute` and `delete` vs prohibitions `distribute` and `use`: both are in `COMPLIANCE_ACTIONS`, so `prohibit use` never triggers a false `OBLIGATION_PROHIBITED`.
 - All constraints (`spatial isPartOf "European Union"`, `dateTime lteq 2026-12-31`, `dateTime gt 2026-12-31`, `purpose isA "commercial"`) resolve in `SPATIAL_KB` / `PURPOSE_KB` and are satisfiable.
 
 **Input:** the grounded IR. **Output:** zero findings!
@@ -537,9 +534,9 @@ Trace entry: `reason {"ok": true, "findings": []}`.
 
 ### Stage 9: Repair (shrink-only, at most twice)
 
-**Where it lives:** the `while True` loop in `pipeline.convert()`; `Extractor.repair()` and `SCR_RULES` / `match_scr_hints()` in `odrl_agent/extractor.py`; `pipeline.widening()`; `MAX_REPAIRS = 2`.
+**Where it lives:** the `while True` loop in `pipeline.convert()`; `Extractor.repair()` and `SCR_RULES` / `match_scr_hints()` in `odrl_agent/extractor.py`; `reflect.evaluate_fidelity()` in `odrl_agent/reflect.py`; `pipeline.widening()`; `MAX_REPAIRS = 2`.
 
-**What it does:** When any check reports a blocking violation, the pipeline sends the model its previous IR, the sanitized violation list, and curated **Self-Correction Rules** (`SCR_RULES`) — short targeted hints keyed by reasoning code or Pydantic error (raw SHACL prose is never forwarded to the model). Repairs are bounded by a safety rule: **a repair may narrow a policy but never widen it.** `widening()` compares the old and new IR and rejects the repair if it adds a permission (except when restoring a missing grant side explicitly flagged by `_missing_side_violations`), removes a prohibition, obligation, duty, remedy, consequence, or constraint, relaxes a `prohibit` conflict strategy, or merely toggles `conflict_strategy` without resolving an exact-action `DEONTIC_CONFLICT`.
+**What it does:** When any check reports a blocking violation (or semantic omission when `enable_reflection_gate=True`), the pipeline sends the model its previous IR, the sanitized violation list, and curated **Self-Correction Rules** (`SCR_RULES`) — short targeted hints keyed by reasoning code, Pydantic error, or SHACL `[path]` tag (`[target]`, `[assignee]`) without leaking raw SHACL prose. Repairs are bounded by a safety rule: **a repair may narrow a policy but never widen it.** `widening()` compares the old and new IR and rejects the repair if it adds a permission (except when restoring a missing grant side explicitly flagged by `_missing_side_violations` or `evaluate_fidelity`), removes a prohibition, obligation, duty, remedy, consequence, or constraint, relaxes a `prohibit` conflict strategy, or merely toggles `conflict_strategy` without resolving an exact-action `DEONTIC_CONFLICT`.
 
 ```python
 # pipeline.widening() (abridged)
@@ -560,24 +557,26 @@ For our running example, Stage 8 returned `violations == []`, so **no repair run
 
 ---
 
-### Stage 10: Final grounding gate, optional IR passes, and the draft
+### Stage 10: Final grounding gate, reflection, optional passes, and the draft
 
-**Where it lives:** the end of `pipeline.convert()`; `Grounder.ground()` in `odrl_agent/grounder.py`; `PolicyDraft` in `odrl_agent/pipeline.py`.
+**Where it lives:** the end of `pipeline.convert()`; `Grounder.ground()` in `odrl_agent/grounder.py`; `positions.report()` in `odrl_agent/positions.py`; `reflect.evaluate_fidelity()` in `odrl_agent/reflect.py`; `PolicyDraft` in `odrl_agent/pipeline.py`.
 
-**What it does:** After the loop, deterministic post-checks and optional derived transforms run:
+**What it does:** After the loop, deterministic post-checks, reflection scoring, and optional derived transforms run:
 
 - *Entity grounding & least privilege (`Grounder.ground()`).* With no entity catalog configured (the default in `run_conversion`), every party and asset must appear in the source text. `Grounder` also rejects wildcard grants ("anyone", "public"), mixed-script look-alike names (for example a Cyrillic "а" inside a Latin word), and permissions supported only by text that reads like a prompt injection ("ignore previous instructions"). A **permission** that is ungrounded, has no target, has no assignee, or names a spoofed party is **dropped** (this narrows the grant); prohibitions and obligations are never silently dropped.
 - *Vague & maintenance flags (`_author_vague_flags()`).* Adds an ambiguity flag when a rule's quote contains an unbounded word like `"temporarily"` or `"soon"` with no constraint, or a maintenance cue like `"keep"`, `"maintain"`, or `"as long as"` (achievement-only ODRL cannot encode ongoing maintenance duties). Our text has none.
 - *KB constraint grounding (`ground_constraints()`).* Ensures `right_concepts` are populated on the stored IR (`final`).
-- *Optional derived compilation passes.* When `emit_carved=True` (default `False`), `carve(final)` materialises narrower implied permissions along `includedIn` (when `action_closure == "permissions_only"`) and subtracts overlapping prohibitions. When `emit_normal_form=True` (default `False`), `normalise()` converts permissions and prohibitions to disjoint DNF + split intervals (capped at 64 rules, leaving obligations and duties untouched).
+- *UFO-L positions report (`positions.report()`).* Computes the Hohfeldian correlative positions (including `DutyIR.authority` as `Power` bearer for remedies and normative warnings) and attaches them to `PolicyDraft.positions`.
+- *Optional derived compilation passes.* When `emit_carved=True` (default `False`), `carve(final)` materialises narrower implied permissions along `includedIn` (when `action_closure == "permissions_only"`) and subtracts overlapping prohibitions. When `emit_normal_form=True` (default `False`), `normalise(..., eliminate_prohibitions=...)` converts permissions and prohibitions (including `action_refinements`) to disjoint DNF + split intervals (capped at 64 rules, leaving obligations and duties untouched), and when `eliminate_prohibitions=True` (`normalise_canonical`) performs $NS(P, V) \setminus NS(F, V)$ deontic elimination.
 - *Open-world hold.* If `final.behaviour == "open"`, an alert is added (`OPEN_BEHAVIOUR_REASON`) because an open-world policy is a normative vacuum and never auto-publishes.
-- *Final compile, SHACL, and Z3.* The target IR is compiled once more, validated once more, and re-analyzed (`alerts` includes any grounding issues, reasoning findings including `UNKNOWN_CONSTRAINT`, and open-behaviour alerts). Then the draft's status is chosen:
+- *Final compile, SHACL, Z3, and RDF reflection.* The target IR is compiled once more, validated once more, and re-analyzed. `reflect.evaluate_fidelity(source, _graph)` projects the compiled RDF graph back into atomic semantic checkpoints and records `coverage_recall`, `fidelity_f1`, and any `omissions` on `PolicyDraft.reflection` (emitting a `reflect` trace stage and adding omissions to `alerts` when `enable_reflection_gate=True`). Then the draft's status is chosen:
 
 ```python
 needs_review = bool(ambiguities or assumptions or dropped or rejected or alerts)
 status = "failed" if not valid else ("needs_review" if needs_review else "ready")
 draft = PolicyDraft(status, doc, ir_dump, valid, errors, ambiguities, assumptions, ...,
-                    alerts=alerts, auto_publish=status == "ready")
+                    alerts=alerts, auto_publish=status == "ready",
+                    positions=pos_rep, reflection=refl.as_dict())
 ```
 
 **Input:** the final IR. **Output** for the running example:
@@ -588,6 +587,7 @@ auto_publish  False
 valid         True          (the ODRL document passes SHACL)
 repairs       0
 alerts        none          (grounding gate clean; Z3 findings empty)
+reflection    coverage_recall=1.0, fidelity_f1=0.8, omissions=[]
 ambiguities   1             (attribution has no ODRL operand)
 assumptions   1             (analyze -> derive)
 ```
@@ -610,18 +610,20 @@ write = run.tool(SAVE_ODRL, {"op": "write", "record": record, "value": doc,
                              "expected_version": fresh_version})
 ```
 
-**Human path.** Our draft is `needs_review`, so nothing is saved automatically. It appears in the review queue (`GET /api/drafts`). A reviewer may `approve`, `edit` the IR, or `reject`, always with a written reason, and each run gets exactly one decision. `decide()` **recomputes every check** and does not trust the stored draft's own verdicts. `Review.blocking()` lists what cannot be approved around:
+**Human path.** Our draft is `needs_review`, so nothing is saved automatically. It appears in the review queue (`GET /api/drafts`). A reviewer may `approve`, `edit` the IR, or `reject`, always with a written reason, and each run gets exactly one decision. `decide()` **recomputes every check** (re-applying `carve()`/`normalise()` if enabled on the draft) and separates **fatal** blocks (`UNSATISFIABLE_CONSTRAINT`, `OBLIGATION_PROHIBITED`, missing/invalid SHACL doc) from **overridable** deontic warnings (`DEONTIC_CONFLICT`, `ACTION_HIERARCHY_CONFLICT`):
 
 ```python
-def blocking(self):
+def blocking(self, *, allow_conflict_override: bool = False):
     out = []
     if self.doc is None: out.append("no compiled document to publish")
     if not self.valid:   out.extend(f"shacl: {e}" ...)
-    out.extend(self.conflicts)          # blocking Z3 findings (unsat, deontic, obligation)
+    out.extend(self.fatal_conflicts)         # UNSATISFIABLE_CONSTRAINT, OBLIGATION_PROHIBITED
+    if not allow_conflict_override:
+        out.extend(self.overridable_conflicts)  # DEONTIC_CONFLICT, ACTION_HIERARCHY_CONFLICT
     return out
 ```
 
-`UNKNOWN_CONSTRAINT` holds auto-publication as an alert for human inspection rather than adding a false conflict, whereas `UNSATISFIABLE_CONSTRAINT`, `DEONTIC_CONFLICT`, and `OBLIGATION_PROHIBITED` block approval until fixed by an `edit`.
+`UNKNOWN_CONSTRAINT` holds auto-publication as an alert for human inspection rather than adding a false conflict; `DEONTIC_CONFLICT` / `ACTION_HIERARCHY_CONFLICT` can be explicitly acknowledged via `override_conflicts=True` with a written reason, whereas SHACL failures, `UNSATISFIABLE_CONSTRAINT`, and `OBLIGATION_PROHIBITED` always require an `edit`.
 
 For our draft, `review_draft` returns `blocking() == []`! The ambiguity and assumption are non-blocking alerts that a human reviewer may vouch for, so `approve` succeeds and publishes the document.
 
@@ -645,7 +647,7 @@ This is the document in `draft.odrl`, verbatim from the demo run (status `needs_
 {
   "@context": "http://www.w3.org/ns/odrl.jsonld",
   "type": "Agreement",
-  "uid": "urn:nl2odrl:policy:a69f333ffa3914bc",
+  "uid": "urn:nl2odrl:policy:53ee8b6ac023906c",
   "assigner": "urn:nl2odrl:party:acme-data-corp",
   "assignee": "urn:nl2odrl:party:university-research-labs",
   "permission": [
@@ -768,7 +770,7 @@ This is the document in `draft.odrl`, verbatim from the demo run (status `needs_
 | ODRL block | Original phrase | How it got there |
 |---|---|---|
 | `"type": "Agreement"` | "Acme Data Corp permits University Research Labs" (both parties named, a deal between them) | Model chose `policy_type`; `PolicyIR._check` requires both parties for this type |
-| `"uid": "urn:nl2odrl:policy:a69f…"` | none | `_policy_uid()`: SHA-256 of the IR (minus `analysis`, `ambiguities`), first 16 hex characters |
+| `"uid": "urn:nl2odrl:policy:53ee…"` | none | `_policy_uid()`: SHA-256 of the IR (minus `analysis`, `ambiguities`), first 16 hex characters |
 | `"assigner": …acme-data-corp` | "**Acme Data Corp** permits" | `PolicyIR.assigner`, then `mint_iri(..., PARTY_PREFIX)` |
 | `"assignee": …university-research-labs` | "permits **University Research Labs**" | `PolicyIR.assignee`, then `mint_iri(..., PARTY_PREFIX)`. Hoisted to policy level, so rules do not repeat it |
 | `"target": …2026-healthcare-analytics-dataset` (on every rule) | "the **2026 Healthcare Analytics Dataset**" (and "the dataset" in sentence 2) | `RuleIR.target`, then `mint_iri(..., ASSET_PREFIX)` |
@@ -789,11 +791,11 @@ After a `PolicyIR` is produced (or compiled), five deterministic modules — all
 
 | Module | What it does | Output on our running example |
 |---|---|---|
-| `odrl_agent.carve.carve(ir)` | Materialises narrower implied permissions along `odrl:includedIn` when `action_closure="permissions_only"` and subtracts overlapping exact-action prohibitions (leaving obligations and duties unchanged). | Keeps `read` and `derive` intact and subtracts nothing because `use` and `distribute` target different actions. |
-| `odrl_agent.normalise.normalise(ir)` | Rewrites permissions and prohibitions into disjoint DNF clauses and splits ordered intervals (`eq`, `lt`, `gt`), dropping empty intervals and capping output at **64** simple rules (falling back with `"normal form exploded"`). Obligations and `DutyIR` constraints are never split. | Expands each `dateTime lteq 2026-12-31` permission into two simple rules (`< 2026-12-31` and `= 2026-12-31`), keeping both duties intact. |
-| `odrl_agent.positions.report(ir)` | Maps rules into finite Hohfeldian / UFO-L correlative pairs without changing the ODRL graph (`Permission`/`NoRight`, `Duty-to-Omit`/`Right-to-Omission`, `Duty-to-Act`/`Right-to-Action`, `Power`/`Subjection` for remedies, `Immunity`/`Disability` for `strong=True`). | Returns 16 positions: 2 `Permission` + 2 `NoRight`, 4 `Duty-to-Act` + 4 `Right-to-Action` (from the four duties), and 2 `Duty-to-Omit` + 2 `Right-to-Omission`. |
+| `odrl_agent.carve.carve(ir)` | Materialises narrower implied permissions along `odrl:includedIn` when `action_closure="permissions_only"` and subtracts overlapping functional prohibitions (leaving compliance duties and obligations unchanged). | Keeps `read` and `derive` intact and carves `purpose neq commercial` from `use`. |
+| `odrl_agent.normalise.normalise(ir)` / `normalise_canonical(ir)` | Rewrites permissions and prohibitions (including `action_refinements`) into disjoint DNF clauses and splits ordered intervals (`eq`, `lt`, `gt`), capped at **64** simple rules. With `eliminate_prohibitions=True` (`normalise_canonical`), performs $NS(P, V) \setminus NS(F, V)$ deontic elimination. Obligations and `DutyIR` constraints are never split. | Expands each `dateTime lteq 2026-12-31` permission into two simple rules (`< 2026-12-31` and `= 2026-12-31`), keeping both duties intact. |
+| `odrl_agent.positions.report(ir)` | Maps rules into finite Hohfeldian / UFO-L correlative pairs (`Permission`/`NoRight`, `Duty-to-Omit`/`Right-to-Omission`, `Duty-to-Act`/`Right-to-Action`, `Power`/`Subjection` with `DutyIR.authority` for remedies, `Immunity`/`Disability` for `strong=True`) plus authority warnings. | Returns 16 positions: 2 `Permission` + 2 `NoRight`, 4 `Duty-to-Act` + 4 `Right-to-Action` (from the four duties), and 2 `Duty-to-Omit` + 2 `Right-to-Omission`. |
 | `odrl_agent.compare.compare(provider, requester)` | Checks asymmetric (`requester <= provider`) and symmetric policy containment over carved, normalised IRs and KB entailment (`Offer` vs `Agreement` is asymmetric only). | A requester asking to `read` in `"France"` (`spatial isPartOf France`) with both duties is contained in our `"European Union"` policy (`asymmetric: True`); `"world"` is rejected (`extra_permissions`). |
-| `odrl_agent.enforce.enforce(doc, ir, context)` | Synchronous ODRE runtime adapter. Verifies `doc` matches `compile_doc(ir)` (`urn:nl2odrl:policy:` prefix + hash), refuses `Offer`s, evaluates numeric/date and KB set constraints (default-deny on unmapped runtime values), returns `(action, action)` for unhandled actions, and lists satisfied permission duties as `(duty_action, "pending_precondition")`. | Request `{assignee: "University Research Labs", target: "2026 Healthcare Analytics Dataset", action: "read", spatial: "France", dateTime: "2026-06-01"}` yields `[("read", "read"), ("attribute", "pending_precondition"), ("delete", "pending_precondition")]`. |
+| `odrl_agent.enforce.enforce(doc, ir, context)` / `enforce_with_audit(...)` | Synchronous ODRE runtime adapter. Verifies `doc` matches `compile_doc(ir)`, refuses `Offer`s, blocks narrower actions under broad `includedIn` prohibitions, evaluates numeric/date and KB set constraints (default-deny on unmapped runtime values), returns `(action, action)` for unhandled actions, and in `enforce_with_audit()` evaluates obligations and triggers remedies with `Power` holder attribution. | Request `{assignee: "University Research Labs", target: "2026 Healthcare Analytics Dataset", action: "read", spatial: "France", dateTime: "2026-06-01"}` yields `[("read", "read"), ("attribute", "pending_precondition"), ("delete", "pending_precondition")]`. |
 
 ### The same policy as Turtle (illustration only)
 
@@ -803,7 +805,7 @@ Produced with `compile_ir(ir)[1].serialize(format="turtle")`. Excerpt of the 70-
 @prefix odrl: <http://www.w3.org/ns/odrl/2/> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
-<urn:nl2odrl:policy:a69f333ffa3914bc> a odrl:Agreement ;
+<urn:nl2odrl:policy:53ee8b6ac023906c> a odrl:Agreement ;
     odrl:assignee <urn:nl2odrl:party:university-research-labs> ;
     odrl:assigner <urn:nl2odrl:party:acme-data-corp> ;
     odrl:permission [ a odrl:Permission ;
@@ -847,11 +849,15 @@ These are the parts of the example and related ODRL constructs the pipeline cann
 | **Maintenance / ongoing duties** | **Not supported.** Achievement-only ODRL | Cues like `"keep"`, `"maintain"`, or `"as long as"` are flagged as `ambiguities` (`kind="other"`) by `_author_vague_flags()` without inventing a duty |
 | **Open-world policies (`behaviour="open"`)** | **Held for review** | Treated as a normative vacuum (never inserts a universal permission) and held with `OPEN_BEHAVIOUR_REASON` |
 | **Real party and asset identifiers** | Optional | `EntityCatalog` exists in `grounder.py`, but `run_conversion` builds `Grounder` without one. Names become `urn:nl2odrl:…` identifiers, not your organization's real identifiers |
-| **ODRL profiles** | Only `core` | `PolicyIR._check` raises "only the 'core' profile is available before Phase 5" |
+| **ODRL profiles** | Modular (`core`, `cc`, `dpv`, `odrl-l`, `dataspace`) | `odrl_agent/profiles.py` supports registered profiles with extended actions, left operands, JSON-LD `@context` prefixes, and `_PROFILE_SHAPES` validation; unknown profile names are still rejected |
 
-### How Phase 1 resolved the old conflict deadlock
+### How Phase 1–3 resolved the old hierarchy & deadlock issues
 
-Before Phase 1, `reasoning.analyze()` inherited prohibitions down ODRL's `includedIn` action hierarchy (where `read`, `derive`, `distribute`, `attribute`, and `delete` are all `includedIn use`) and treated `conflict_strategy` as a shortcut that suppressed permission/prohibition findings. Because constraints on different operands (`spatial`/`dateTime` vs `purpose`) were treated as jointly satisfiable, prohibiting commercial `use` raised `OBLIGATION_PROHIBITED` on every `attribute` and `delete` duty and blocked human approval with HTTP 422 `E_BLOCKED`. Moving conflict detection to **exact action equality** (matching formal ODRL / UFO-L semantics), while keeping `includedIn` permission closure and prohibition subtraction in `carve.py`, eliminated those false `OBLIGATION_PROHIBITED` alerts so the running example now compiles cleanly with zero Z3 findings.
+Before Phase 1, `reasoning.analyze()` inherited prohibitions down ODRL's `includedIn` action hierarchy (where `read`, `derive`, `distribute`, `attribute`, and `delete` are all `includedIn use`) and treated `conflict_strategy` as a shortcut that suppressed permission/prohibition findings. Because constraints on different operands (`spatial`/`dateTime` vs `purpose`) were treated as jointly satisfiable, prohibiting commercial `use` raised `OBLIGATION_PROHIBITED` on every `attribute` and `delete` duty and blocked human approval with HTTP 422 `E_BLOCKED`. The upgraded pipeline fixes this cleanly:
+
+1. `reasoning.analyze()` partitions `COMPLIANCE_ACTIONS` (`attribute`, `delete`, `compensate`, etc.) from functional resource actions under `includedIn`, catching unconditional functional overlaps (`ACTION_HIERARCHY_CONFLICT`) without firing false `OBLIGATION_PROHIBITED` alerts on compliance duties.
+2. `publish.Review.blocking()` decouples fatal contradictions (`UNSATISFIABLE_CONSTRAINT`, `OBLIGATION_PROHIBITED`, SHACL errors) from overridable deontic warnings (`DEONTIC_CONFLICT`, `ACTION_HIERARCHY_CONFLICT`) when `override_conflicts=True` is supplied.
+3. `enforce.py`, `carve.py`, and `normalise_canonical()` (`NS(P, V) \ NS(F, V)`) align functional `includedIn` prohibition semantics across static analysis, normalisation, and runtime enforcement.
 
 ---
 
@@ -875,29 +881,31 @@ Before Phase 1, `reasoning.analyze()` inherited prohibitions down ODRL's `includ
 | **Grounding** | Checking that every rule quote, party/asset name (`grounder.py`), and KB-backed constraint value (`kb.py`) traces back to real words and checked-in concepts |
 | **Hash-chained trace** | A log where each entry includes the previous entry's hash, so edits to history are detectable |
 | **Hierarchy** (`includedIn`) | ODRL's nesting of actions: `read`, `derive` and others are included in `use`; used by `carve()` for permission closure rather than inheriting prohibitions |
-| **IR / PolicyIR** | Intermediate representation: the typed form the model fills in (`IR_VERSION = "1.2"`). Not ODRL |
+| **IR / PolicyIR** | Intermediate representation: the typed form the model fills in (`IR_VERSION = "1.3"`). Not ODRL |
 | **IRI** | An identifier unique across the web, like `urn:nl2odrl:party:acme-data-corp` |
 | **JSON-LD** | JSON with an `@context` that maps short names to IRIs, so documents are also RDF graphs |
-| **Knowledge base (`kb.py`)** | Offline finite partial-order and disjointness tables (`SPATIAL_KB`, `PURPOSE_KB`) that populate `right_concepts` deterministically |
+| **Knowledge base (`kb.py`)** | Offline finite partial-order and disjointness tables (`SPATIAL_KB`, `PURPOSE_KB`, `LANGUAGE_KB`) that populate `right_concepts` deterministically |
 | **LLM** | Large language model, here an OpenAI-compatible chat endpoint (`LLAMA_BASE_URL`) |
 | **Needs review** | Draft status meaning a human must decide before anything is published |
-| **Normal form (`normalise.py`)** | Pure pass rewriting permissions and prohibitions into disjoint DNF rules with split intervals (capped at 64 rules), leaving obligations and duties untouched |
+| **Normal form (`normalise.py`)** | Pure pass rewriting permissions and prohibitions (including `action_refinements`) into disjoint DNF rules with split intervals (capped at 64 rules), plus optional `NS(P, V) \ NS(F, V)` deontic elimination (`normalise_canonical`), leaving obligations and duties untouched |
 | **Offer** | ODRL policy type: a proposal from a named assigner, no assignee yet (refused by runtime `enforce()`) |
 | **Operand / Operator** | The "what is measured" (`spatial`, `dateTime`, `purpose`) and "how to compare" (`eq`, `lteq`, `isPartOf`, `isA`) parts of a constraint |
 | **ODRL** | Open Digital Rights Language, the W3C standard format for policies |
 | **Permission / Prohibition** | What the assignee may / must not do |
-| **Position report (`positions.py`)** | Finite UFO-L / Hohfeldian correlative breakdown of a `PolicyIR` (`Permission`/`NoRight`, `Duty-to-Omit`/`Right-to-Omission`, `Power`/`Subjection`, `Immunity`/`Disability`) |
+| **Position report (`positions.py`)** | Finite UFO-L / Hohfeldian correlative breakdown of a `PolicyIR` (`Permission`/`NoRight`, `Duty-to-Omit`/`Right-to-Omission`, `Power`/`Subjection` with `DutyIR.authority`, `Immunity`/`Disability`) attached to `PolicyDraft.positions` |
+| **Profile (`profiles.py`)** | Registered vocabulary extension (`core`, `cc`, `dpv`, `odrl-l`, `dataspace`) governing allowed actions, left operands, `@context` prefixes, and SHACL validation |
 | **Pydantic** | A Python library that validates data against typed classes |
 | **RDF** | A way to describe data as subject-predicate-object triples. JSON-LD and Turtle are two notations for it |
 | **rdflib / pySHACL** | Python libraries for working with RDF graphs / running SHACL validation |
-| **Reference inlining** (`inline_references`) | Pre-extraction step that resolves explicit `Section`/`Article`/`Clause` cross-references deterministically or implicit pointers via `Extractor.rewrite` |
-| **Repair (shrink-only)** | A bounded retry guided by `SCR_RULES` where the model fixes reported problems and may narrow, never widen, a policy |
-| **Runtime enforcement (`enforce.py`)** | Synchronous ODRE usage-decision evaluator that verifies `compile_doc` integrity and evaluates constraints against a runtime context |
-| **SCR (`SCR_RULES`)** | Curated Self-Correction Rules appended to repair requests without exposing raw SHACL prose |
+| **Reference inlining** (`inline_references`) | Pre-extraction step that resolves explicit multi-sentence `Section`/`Article`/`Clause`/`§` cross-references deterministically or implicit pointers via `Extractor.rewrite` |
+| **Reflection (`reflect.py`)** | Semantic Checkpoint Extractor & RDF Graph Projector computing `coverage_recall`, `fidelity_f1`, and `omissions` on `PolicyDraft.reflection` |
+| **Repair (shrink-only)** | A bounded retry guided by path-aware `SCR_RULES` where the model fixes reported problems and may narrow, never widen, a policy (except when restoring explicitly flagged omitted grants/rules) |
+| **Runtime enforcement (`enforce.py`)** | Synchronous ODRE usage-decision evaluator (`enforce()` & `enforce_with_audit()`) verifying `compile_doc` integrity, enforcing `includedIn` prohibitions, and evaluating obligations and triggered remedies |
+| **SCR (`SCR_RULES`)** | Curated Self-Correction Rules appended to repair requests (with SHACL `[path]` tags preserved) without exposing raw SHACL prose |
 | **Set** | ODRL policy type: rules with no required parties. The default here |
 | **SHACL** | A W3C language for describing and checking the shape of an RDF graph |
-| **Span** (`SpanRef`) | A verbatim quote from the source, with character offsets, that justifies a rule |
+| **Span** (`SpanRef`) | A verbatim quote from the source, resolved with fuzzy typography/token alignment (`locate_span`), that justifies a rule |
 | **Turtle** | A compact text notation for RDF |
 | **Unknown constraint (`UNKNOWN_CONSTRAINT`)** | Three-valued reasoning verdict for unmapped KB concepts, ungrounded set operators, unprovably disjoint `xone`, or solver timeout; holds for review without raising a false conflict |
 | **Untrusted source** | The user's text, treated as data. Instructions inside it are never followed |
-| **Z3** | A logic solver used to find unsatisfiable constraints, three-valued KB verdicts, and exact-action deontic conflicts |
+| **Z3** | A logic solver used to find unsatisfiable constraints, three-valued KB verdicts, and deontic/functional-hierarchy conflicts |

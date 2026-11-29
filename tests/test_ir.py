@@ -91,7 +91,7 @@ def test_valid_ir_round_trips_through_json() -> None:
         (_ir(target="   "), "must not be blank"),
         (_ir(unknown_field=1), "Extra inputs"),
         ({"policy_type": "Offer", **_ir()}, "Offer needs an assigner"),
-        ({"profile": "dpv", **_ir()}, "core"),
+        ({"profile": "nonexistent-profile", **_ir()}, "core"),
         ({"ambiguities": [{"kind": "vague_temporal", "description": "soon", "rule_index": 3}],
           **_ir()}, "out of range"),
     ],

@@ -26,7 +26,14 @@ from odrl_agent.ir import (
     PolicyIR,
     RuleIR,
 )
-from odrl_agent.reasoning import _numeric
+from odrl_agent.reasoning import (
+    COMPLIANCE_ACTIONS,
+    _assignee,
+    _numeric,
+    _same,
+    check_satisfiable,
+    includes,
+)
 
 MAX_NORMAL_RULES = 64
 
@@ -110,18 +117,22 @@ def _negate_node_dnf(node: ConstraintNode, cap: int) -> list[list[ConstraintNode
                 return None
             acc = _and_clauses(acc, neg, cap)
         return acc
-    # xone over 2 branches: (a and b) or (~a and ~b)
-    if node.operator == "xone" and len(node.constraints) == 2:
-        a, b = node.constraints
-        pos_a, pos_b = _node_to_dnf(a, cap), _node_to_dnf(b, cap)
-        neg_a, neg_b = _negate_node_dnf(a, cap), _negate_node_dnf(b, cap)
-        if neg_a is None or neg_b is None:
+    # xone over 2+ branches: (none hold) or (at least two hold)
+    if node.operator == "xone" and 2 <= len(node.constraints) <= 4:
+        pos_branches = [_node_to_dnf(child, cap) for child in node.constraints]
+        neg_branches = [_negate_node_dnf(child, cap) for child in node.constraints]
+        if any(n is None for n in neg_branches):
             return None
-        both = _and_clauses(pos_a, pos_b, cap)
-        neither = _and_clauses(neg_a, neg_b, cap)
-        combined = both + neither
-        if len(combined) > cap:
-            raise _ExplosionError()
+        none_hold: list[list[ConstraintNode]] = [[]]
+        for neg in neg_branches:
+            if neg is not None:
+                none_hold = _and_clauses(none_hold, neg, cap)
+        combined = list(none_hold)
+        for i in range(len(pos_branches)):
+            for j in range(i + 1, len(pos_branches)):
+                combined.extend(_and_clauses(pos_branches[i], pos_branches[j], cap))
+                if len(combined) > cap:
+                    raise _ExplosionError()
         return combined
     return None
 
@@ -320,8 +331,111 @@ def _collect_constants(clauses_per_rule: list[list[list[ConstraintNode]]]) -> di
     }
 
 
-def normalise(ir: PolicyIR, *, cap: int = MAX_NORMAL_RULES) -> PolicyIR:
+def _normalise_clause(
+    clause: list[ConstraintNode],
+    constants: dict[str, list[tuple[float, str, str]]],
+    cap: int,
+    counter: list[int],
+) -> list[list[ConstraintNode]]:
+    ordered_groups: dict[str, list[ConstraintIR]] = {}
+    other_nodes: list[ConstraintNode] = []
+    for node in clause:
+        if (
+            isinstance(node, ConstraintIR)
+            and _is_ordered(node)
+            and node.operator in ("eq", "gt", "lt")
+        ):
+            ordered_groups.setdefault(node.left_operand, []).append(node)
+        else:
+            other_nodes.append(node)
+
+    if _has_symbolic_contradiction(other_nodes):
+        return []
+    other_nodes = _dedup_nodes(other_nodes)
+
+    per_op_splits: list[list[list[ConstraintIR]]] = []
+    for lo in sorted(ordered_groups):
+        pieces = _split_interval(lo, ordered_groups[lo], constants.get(lo, []))
+        if pieces is None:
+            return []
+        per_op_splits.append(pieces)
+
+    if not per_op_splits:
+        counter[0] += 1
+        if counter[0] > cap:
+            raise _ExplosionError()
+        return [other_nodes]
+
+    out: list[list[ConstraintNode]] = []
+    for combo in product(*per_op_splits):
+        counter[0] += 1
+        if counter[0] > cap:
+            raise _ExplosionError()
+        flat_ordered: list[ConstraintNode] = [atom for piece in combo for atom in piece]
+        out.append([*flat_ordered, *other_nodes])
+    return out
+
+
+def _subtract_prohibition_from_perm(
+    perm: RuleIR,
+    prohib: RuleIR,
+    constants: dict[str, list[tuple[float, str, str]]],
+    cap: int,
+) -> list[RuleIR] | None:
+    """Subtract ``prohib`` from ``perm``; returns ``None`` if non-negatable atoms overlap."""
+    perm_all = [*perm.constraints, *perm.action_refinements]
+    prohib_all = [*prohib.constraints, *prohib.action_refinements]
+    if check_satisfiable(perm_all, prohib_all) == "unsat":
+        return [perm]
+    if not prohib_all:
+        return []
+
+    out: list[RuleIR] = []
+    seen_sigs: set[str] = set()
+
+    def _emit(new_cons: list[ConstraintNode], new_refs: list[ConstraintNode]) -> None:
+        if check_satisfiable([*new_cons, *new_refs]) == "unsat":
+            return
+        candidate = perm.model_copy(
+            deep=True,
+            update={"constraints": new_cons, "action_refinements": new_refs},
+        )
+        sig = candidate.model_dump_json(exclude={"source_spans"})
+        if sig not in seen_sigs:
+            seen_sigs.add(sig)
+            out.append(candidate)
+
+    for field_name, f_nodes in (("constraints", prohib.constraints), ("action_refinements", prohib.action_refinements)):
+        for f_node in f_nodes:
+            neg_clauses = _negate_node_dnf(f_node, cap)
+            if neg_clauses is None:
+                return None
+            for neg_conj in neg_clauses:
+                if field_name == "constraints":
+                    combined = [*perm.constraints, *neg_conj]
+                    for split_c in _normalise_clause(combined, constants, cap, [len(out)]):
+                        _emit(split_c, list(perm.action_refinements))
+                else:
+                    combined = [*perm.action_refinements, *neg_conj]
+                    for split_r in _normalise_clause(combined, constants, cap, [len(out)]):
+                        _emit(list(perm.constraints), split_r)
+                if len(out) > cap:
+                    raise _ExplosionError()
+    return out
+
+
+def normalise(
+    ir: PolicyIR,
+    *,
+    cap: int = MAX_NORMAL_RULES,
+    eliminate_prohibitions: bool = False,
+) -> PolicyIR:
     """Return the normalised :class:`PolicyIR` (permissions/prohibitions in DNF + split intervals).
+
+    When ``eliminate_prohibitions=True``, performs Salas et al. (2603.12926)
+    Deontic Elimination ``NS(P, V) \\ NS(F, V)`` so overlapping prohibitions
+    are compiled out of permissions into a purely permissive canonical form
+    (retaining only prohibitions with non-negatable KB-set operators).
 
     Obligations and ``DutyIR`` constraints are copied unchanged. If the emitted
     simple permission/prohibition rule count would exceed ``cap``, returns a copy
@@ -332,17 +446,22 @@ def normalise(ir: PolicyIR, *, cap: int = MAX_NORMAL_RULES) -> PolicyIR:
         return ir.model_copy(deep=True)
 
     try:
-        expanded_pf: list[tuple[RuleIR, list[list[ConstraintNode]]]] = []
+        expanded_pf: list[tuple[RuleIR, list[list[ConstraintNode]], list[list[ConstraintNode]]]] = []
         total_dnf = 0
         for rule in pf_rules:
-            clauses = _conj_to_dnf(list(rule.constraints), cap)
-            total_dnf += len(clauses)
+            c_clauses = _conj_to_dnf(list(rule.constraints), cap)
+            r_clauses = _conj_to_dnf(list(rule.action_refinements), cap)
+            prod_count = len(c_clauses) * len(r_clauses)
+            total_dnf += prod_count
             if total_dnf > cap:
                 raise _ExplosionError()
-            expanded_pf.append((rule, clauses))
+            expanded_pf.append((rule, c_clauses, r_clauses))
 
-        constants = _collect_constants([clauses for _, clauses in expanded_pf])
-        simple_pf_count = 0
+        constants = _collect_constants(
+            [c_clauses for _, c_clauses, _ in expanded_pf]
+            + [r_clauses for _, _, r_clauses in expanded_pf]
+        )
+        simple_pf_count = [0]
         out_rules: list[RuleIR] = []
         pf_idx = 0
 
@@ -351,59 +470,61 @@ def normalise(ir: PolicyIR, *, cap: int = MAX_NORMAL_RULES) -> PolicyIR:
                 out_rules.append(rule.model_copy(deep=True))
                 continue
 
-            _orig, clauses = expanded_pf[pf_idx]
+            _orig, c_clauses, r_clauses = expanded_pf[pf_idx]
             pf_idx += 1
 
-            for clause in clauses:
-                ordered_groups: dict[str, list[ConstraintIR]] = {}
-                other_nodes: list[ConstraintNode] = []
-                for node in clause:
-                    if (
-                        isinstance(node, ConstraintIR)
-                        and _is_ordered(node)
-                        and node.operator in ("eq", "gt", "lt")
-                    ):
-                        ordered_groups.setdefault(node.left_operand, []).append(node)
-                    else:
-                        other_nodes.append(node)
+            norm_c_list: list[list[ConstraintNode]] = []
+            for clause in c_clauses:
+                norm_c_list.extend(_normalise_clause(clause, constants, cap, [0]))
 
-                if _has_symbolic_contradiction(other_nodes):
-                    continue
-                other_nodes = _dedup_nodes(other_nodes)
+            norm_r_list: list[list[ConstraintNode]] = []
+            for clause in r_clauses:
+                norm_r_list.extend(_normalise_clause(clause, constants, cap, [0]))
 
-                per_op_splits: list[list[list[ConstraintIR]]] = []
-                empty = False
-                for lo in sorted(ordered_groups):
-                    pieces = _split_interval(lo, ordered_groups[lo], constants.get(lo, []))
-                    if pieces is None:
-                        empty = True
-                        break
-                    per_op_splits.append(pieces)
-                if empty:
-                    continue
-
-                if not per_op_splits:
-                    simple_pf_count += 1
-                    if simple_pf_count > cap:
+            for c_nodes in norm_c_list:
+                for r_nodes in norm_r_list:
+                    simple_pf_count[0] += 1
+                    if simple_pf_count[0] > cap:
                         raise _ExplosionError()
-                    out_rules.append(
-                        rule.model_copy(deep=True, update={"constraints": other_nodes})
-                    )
-                    continue
-
-                for combo in product(*per_op_splits):
-                    simple_pf_count += 1
-                    if simple_pf_count > cap:
-                        raise _ExplosionError()
-                    flat_ordered: list[ConstraintNode] = [
-                        atom for piece in combo for atom in piece
-                    ]
                     out_rules.append(
                         rule.model_copy(
                             deep=True,
-                            update={"constraints": [*flat_ordered, *other_nodes]},
+                            update={"constraints": c_nodes, "action_refinements": r_nodes},
                         )
                     )
+
+        if eliminate_prohibitions:
+            perms = [r for r in out_rules if r.modality == "permission"]
+            prohibs = [r for r in out_rules if r.modality == "prohibition"]
+            obls = [r for r in out_rules if r.modality == "obligation"]
+            residual_prohibs: list[RuleIR] = []
+            for prohib in prohibs:
+                next_perms: list[RuleIR] = []
+                fully_subtracted = True
+                for perm in perms:
+                    action_match = prohib.action == perm.action or (
+                        perm.action not in COMPLIANCE_ACTIONS and includes(prohib.action, perm.action)
+                    )
+                    same_scope = (
+                        action_match
+                        and _same(perm.target, prohib.target)
+                        and _same(_assignee(perm, ir), _assignee(prohib, ir))
+                    )
+                    if not same_scope:
+                        next_perms.append(perm)
+                        continue
+                    diff = _subtract_prohibition_from_perm(perm, prohib, constants, cap)
+                    if diff is None:
+                        fully_subtracted = False
+                        next_perms.append(perm)
+                    else:
+                        if len(next_perms) + len(diff) > cap:
+                            raise _ExplosionError()
+                        next_perms.extend(diff)
+                perms = next_perms
+                if not fully_subtracted:
+                    residual_prohibs.append(prohib)
+            out_rules = [*perms, *residual_prohibs, *obls]
     except _ExplosionError:
         already = any(
             a.kind == "other" and a.description == "normal form exploded"
@@ -415,3 +536,8 @@ def normalise(ir: PolicyIR, *, cap: int = MAX_NORMAL_RULES) -> PolicyIR:
         return ir.model_copy(deep=True, update={"ambiguities": ambiguities})
 
     return ir.model_copy(deep=True, update={"rules": out_rules})
+
+
+def normalise_canonical(ir: PolicyIR, *, cap: int = MAX_NORMAL_RULES) -> PolicyIR:
+    """Normalise ``ir`` with Deontic Elimination ``NS(P, V) \\ NS(F, V)`` enabled."""
+    return normalise(ir, cap=cap, eliminate_prohibitions=True)

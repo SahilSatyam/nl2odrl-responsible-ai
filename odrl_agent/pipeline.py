@@ -36,10 +36,11 @@ from odrl_agent.extractor import (
     ExtractResult,
     ModelRoute,
     classify,
+    classify_route,
     inline_references,
     split_sentences,
 )
-from odrl_agent.grounder import INJECTED_GRANT, SUSPICIOUS_NAME, Grounder
+from odrl_agent.grounder import INJECTED_GRANT, SUSPICIOUS_NAME, Grounder, locate_span
 from odrl_agent.instrument import (
     BOUNDARY_LLM,
     BOUNDARY_SOURCE,
@@ -53,8 +54,9 @@ from odrl_agent.kb import ground_constraints
 from odrl_agent.llm import LlmError, StructuredLlm
 from odrl_agent.normalise import normalise
 from odrl_agent.odrl import ODRL_SHAPES_ID, validate_odrl
-from odrl_agent.positions import OPEN_BEHAVIOUR_REASON
+from odrl_agent.positions import OPEN_BEHAVIOUR_REASON, report as positions_report
 from odrl_agent.reasoning import DEONTIC_CONFLICT, analyze
+from odrl_agent.reflect import evaluate_fidelity
 from odrl_agent.strict import strict_validate
 from odrl_agent.tools import SAVE_ODRL, VALIDATE_ODRL, ToolRegistry
 
@@ -320,6 +322,9 @@ class PolicyDraft:
     auto_publish: bool = False
     emit_carved: bool = False
     emit_normal_form: bool = False
+    eliminate_prohibitions: bool = False
+    positions: dict[str, Any] = field(default_factory=dict)
+    reflection: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -328,21 +333,9 @@ class PolicyDraft:
 # ---- grounding ------------------------------------------------------------
 
 
-def _normalize(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip().casefold()
-
-
 def locate(quote: str, source: str) -> tuple[int, int] | None:
-    """Find ``quote`` in ``source`` (exact, then whitespace/case-insensitive)."""
-    start = source.find(quote)
-    if start >= 0:
-        return start, start + len(quote)
-    needle = _normalize(quote)
-    if not needle:
-        return None
-    pattern = r"\s+".join(re.escape(part) for part in needle.split(" "))
-    match = re.search(pattern, source, re.IGNORECASE)
-    return (match.start(), match.end()) if match else None
+    """Find ``quote`` in ``source`` (exact, typography-folded, or fuzzy token window)."""
+    return locate_span(quote, source)
 
 
 def ground(ir: PolicyIR, source: str) -> tuple[PolicyIR, list[str]]:
@@ -657,7 +650,10 @@ def convert(
     *,
     emit_carved: bool = False,
     emit_normal_form: bool = False,
+    eliminate_prohibitions: bool = False,
     enable_rewrite: bool = True,
+    enable_parallel_workers: bool = False,
+    enable_reflection_gate: bool = False,
 ) -> tuple[PolicyDraft, dict[str, Any] | None]:
     """Run the semantic stages on ``text``; return the draft and compiled doc.
 
@@ -703,26 +699,39 @@ def convert(
             stage("rewrite", path="llm_rewrite", clauses=len(rewrite_clauses))
 
     route = classify(source)
+    route_3way = classify_route(working_source)
     clauses: list[str] | None = None
-    if route == "COMPLEX":
+    if enable_parallel_workers and route_3way == "PARALLEL":
+        clauses = call("split", route_models.fast, extractor.split_semantic_units, working_source)
+        stage("decompose", route=route, route_3way=route_3way, clauses=len(clauses))
+    elif route == "COMPLEX":
         clauses = call("decompose", route_models.fast, extractor.decompose, source)
-        stage("decompose", route=route, clauses=len(clauses))
+        stage("decompose", route=route, route_3way=route_3way, clauses=len(clauses))
     else:
-        stage("decompose", route=route, skipped=True)
+        stage("decompose", route=route, route_3way=route_3way, skipped=True)
 
     extract_clauses = clauses
     if rewrite_clauses:
         extract_clauses = list(dict.fromkeys([*(clauses or []), *rewrite_clauses]))
 
     complex_input = route == "COMPLEX"
-    result: ExtractResult = call(
-        "extract",
-        route_models.strong if complex_input else route_models.fast,
-        extractor.extract,
-        working_source,
-        extract_clauses,
-        complex_input=complex_input,
-    )
+    if enable_parallel_workers and route_3way == "PARALLEL" and extract_clauses and len(extract_clauses) > 1:
+        result = call(
+            "extract_parallel",
+            route_models.strong,
+            extractor.extract_parallel,
+            extract_clauses,
+            complex_input=True,
+        )
+    else:
+        result = call(
+            "extract",
+            route_models.strong if complex_input else route_models.fast,
+            extractor.extract,
+            working_source,
+            extract_clauses,
+            complex_input=complex_input,
+        )
     stage("extract", schema_errors=result.errors, rules=len(result.ir.rules) if result.ir else 0)
     retried_empty = False
     if (
@@ -738,8 +747,8 @@ def convert(
             "extract",
             route_models.strong,
             extractor.extract,
-            source,
-            clauses,
+            working_source,
+            extract_clauses,
             complex_input=complex_input,
             retry_note=EMPTY_EXTRACT_NOTE,
         )
@@ -792,6 +801,10 @@ def convert(
                     valid, shacl_errors = validate_odrl(doc)
                     stage("verify", valid=valid, errors=shacl_errors)
                     violations.extend(f"shacl: {err}" for err in shacl_errors)
+                    if enable_reflection_gate:
+                        refl_loop = evaluate_fidelity(source, _graph)
+                        if refl_loop.omissions:
+                            violations.extend(refl_loop.omissions)
                 findings = analyze(grounded)
                 stage("reason", ok=findings.ok, findings=findings.messages())
                 violations.extend(findings.blocking_messages())
@@ -804,7 +817,10 @@ def convert(
             break
         repairs += 1
         grant_side_authorized = any(
-            v.startswith("the text grants access") for v in violations
+            v.startswith("the text grants access")
+            or "permitted action" in v
+            or "semantic omission: source states permission" in v
+            for v in violations
         )
         previous = best.model_dump(mode="json") if best is not None else result.raw
         repaired = call("repair", route_models.strong, extractor.repair, source, previous, violations)
@@ -908,12 +924,13 @@ def convert(
     final = ground_constraints(final)
 
     source_findings = analyze(final)
+    pos_rep = positions_report(final)
     ir_dump = final.model_dump(mode="json")
     ambiguities = [a.model_dump(mode="json") for a in final.ambiguities]
     assumptions = [a.model_dump(mode="json") for a in final.assumptions]
     compile_target = carve(final) if emit_carved else final
     if emit_normal_form:
-        compile_target = normalise(compile_target)
+        compile_target = normalise(compile_target, eliminate_prohibitions=eliminate_prohibitions)
         stage(
             "normalise",
             rules=len(compile_target.rules),
@@ -933,12 +950,16 @@ def convert(
                 grounding=gate.as_dict(), reasoning=source_findings.as_dict(),
                 alerts=alerts, auto_publish=False, emit_carved=emit_carved,
                 emit_normal_form=emit_normal_form,
+                eliminate_prohibitions=eliminate_prohibitions,
+                positions=pos_rep,
             )  # fmt: skip
         else:
             draft = PolicyDraft(
                 "no_rules", None, ir_dump, False, ["no grounded rules to compile"], ambiguities,
                 assumptions, dropped, repairs, rejected, route, emit_carved=emit_carved,
                 emit_normal_form=emit_normal_form,
+                eliminate_prohibitions=eliminate_prohibitions,
+                positions=pos_rep,
             )  # fmt: skip
         stage("draft", status=draft.status)
         return draft, None
@@ -950,13 +971,25 @@ def convert(
             "failed", None, ir_dump, False, [f"compile: {exc}"], ambiguities, assumptions,
             dropped, repairs, rejected, route, emit_carved=emit_carved,
             emit_normal_form=emit_normal_form,
+            eliminate_prohibitions=eliminate_prohibitions,
+            positions=pos_rep,
         )  # fmt: skip
         stage("draft", status=draft.status)
         return draft, None
     valid, errors = validate_odrl(doc)
     findings = analyze(compile_target)
     stage("reason", ok=findings.ok, findings=findings.messages())
+    refl = evaluate_fidelity(source, _graph)
+    if enable_reflection_gate:
+        stage(
+            "reflect",
+            coverage_recall=refl.coverage_recall,
+            fidelity_f1=refl.fidelity_f1,
+            omissions=refl.omissions,
+        )
     alerts = gate.messages() + findings.messages()
+    if enable_reflection_gate and refl.omissions:
+        alerts.extend(refl.omissions)
     if final.behaviour == "open":
         alerts.append(OPEN_BEHAVIOUR_REASON)
     needs_review = bool(ambiguities or assumptions or dropped or rejected or alerts)
@@ -966,6 +999,9 @@ def convert(
         rejected, route, grounding=gate.as_dict(), reasoning=findings.as_dict(),
         alerts=alerts, auto_publish=status == "ready", emit_carved=emit_carved,
         emit_normal_form=emit_normal_form,
+        eliminate_prohibitions=eliminate_prohibitions,
+        positions=pos_rep,
+        reflection=refl.as_dict(),
     )  # fmt: skip
     stage("draft", status=status)
     return draft, doc if valid else None
@@ -989,7 +1025,10 @@ def run_conversion(
     grounder: Grounder | None = None,
     emit_carved: bool = False,
     emit_normal_form: bool = False,
+    eliminate_prohibitions: bool = False,
     enable_rewrite: bool = True,
+    enable_parallel_workers: bool = False,
+    enable_reflection_gate: bool = False,
     **_ignored: Any,
 ) -> dict[str, Any]:
     """Convert the scenario's NL document; write trace + state snapshot.
@@ -1081,7 +1120,10 @@ def run_conversion(
                     grounder,
                     emit_carved=emit_carved,
                     emit_normal_form=emit_normal_form,
+                    eliminate_prohibitions=eliminate_prohibitions,
                     enable_rewrite=enable_rewrite,
+                    enable_parallel_workers=enable_parallel_workers,
+                    enable_reflection_gate=enable_reflection_gate,
                 )
             except LlmError as exc:
                 raise PipelineError(str(exc)) from exc

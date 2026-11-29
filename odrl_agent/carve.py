@@ -25,7 +25,7 @@ from odrl_agent.ir import (
     RuleIR,
     constraint_depth,
 )
-from odrl_agent.reasoning import _assignee, _same, ancestors, satisfiable
+from odrl_agent.reasoning import COMPLIANCE_ACTIONS, _assignee, _same, ancestors, includes, satisfiable
 
 _NEG_OPERATOR: dict[str, str] = {
     "eq": "neq",
@@ -136,7 +136,9 @@ def carve(ir: PolicyIR) -> PolicyIR:
         was_carved = False
 
         for prohib in prohibs:
-            if prohib.action != carved.action:
+            if prohib.action != carved.action and (
+                carved.action in COMPLIANCE_ACTIONS or not includes(prohib.action, carved.action)
+            ):
                 continue
             if not (_same(carved.target, prohib.target) and _same(_assignee(carved, ir), _assignee(prohib, ir))):
                 continue

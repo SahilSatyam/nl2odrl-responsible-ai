@@ -152,6 +152,7 @@ def without_disjoint(kb: OperandKB) -> OperandKB:
 
 _SP = "urn:nl2odrl:kb:spatial:"
 _PU = "urn:nl2odrl:kb:purpose:"
+_LA = "urn:nl2odrl:kb:language:"
 
 SPATIAL_KB = build_kb(
     operand="spatial",
@@ -243,7 +244,7 @@ PURPOSE_KB = build_kb(
             "scientific research",
             "https://w3id.org/dpv#researchanddevelopment",
         ),
-        _PU + "academic": ("academic", "academic research"),
+        _PU + "academic": ("academic", "academic research", "dpv:academicresearch"),
         _PU + "education": ("education", "educational"),
         _PU + "archival": ("archival", "archive"),
         _PU + "fraud-detection": ("fraud-detection", "fraud detection"),
@@ -251,9 +252,44 @@ PURPOSE_KB = build_kb(
     },
 )
 
+LANGUAGE_KB = build_kb(
+    operand="language",
+    order_kind="taxonomic",
+    edges=(
+        (_LA + "en-us", _LA + "en"),
+        (_LA + "en-gb", _LA + "en"),
+    ),
+    disjoint=(
+        (_LA + "en", _LA + "fr"),
+        (_LA + "en", _LA + "de"),
+        (_LA + "en", _LA + "es"),
+        (_LA + "en", _LA + "ja"),
+        (_LA + "fr", _LA + "de"),
+        (_LA + "fr", _LA + "es"),
+        (_LA + "fr", _LA + "ja"),
+        (_LA + "de", _LA + "es"),
+        (_LA + "de", _LA + "ja"),
+        (_LA + "es", _LA + "ja"),
+    ),
+    aliases={
+        _LA + "en": ("en", "english"),
+        _LA + "en-us": ("en-us", "american english"),
+        _LA + "en-gb": ("en-gb", "british english"),
+        _LA + "fr": ("fr", "french", "français"),
+        _LA + "de": ("de", "german", "deutsch"),
+        _LA + "es": ("es", "spanish", "español"),
+        _LA + "ja": ("ja", "japanese"),
+    },
+)
+
 DEFAULT_KBS: dict[str, OperandKB] = {
     "spatial": SPATIAL_KB,
     "purpose": PURPOSE_KB,
+}
+
+EXTENDED_KBS: dict[str, OperandKB] = {
+    **DEFAULT_KBS,
+    "language": LANGUAGE_KB,
 }
 
 

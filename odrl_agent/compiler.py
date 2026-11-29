@@ -24,6 +24,7 @@ from odrl_agent.ir import (
     RuleIR,
 )
 from odrl_agent.odrl import ODRL_CONTEXT, jsonld_to_graph
+from odrl_agent.profiles import PROFILES, context_extensions_for, parse_profile_names
 
 XSD = "http://www.w3.org/2001/XMLSchema#"
 PARTY_PREFIX = "urn:nl2odrl:party:"
@@ -86,23 +87,25 @@ def _action(rule: RuleIR | DutyIR) -> Any:
     }
 
 
-def _duty(duty: DutyIR) -> dict[str, Any]:
+def _duty(duty: DutyIR, *, include_odrl_l: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {"type": "Duty", "action": _action(duty)}
     if duty.target:
         out["target"] = mint_iri(duty.target, ASSET_PREFIX)
     if duty.assignee:
         out["assignee"] = mint_iri(duty.assignee, PARTY_PREFIX)
+    if include_odrl_l and duty.authority:
+        out["odrl-l:enforcementAuthority"] = {"@id": mint_iri(duty.authority, PARTY_PREFIX)}
     constraints = [_constraint(node) for node in duty.constraints]
     if duty.deadline is not None:
         constraints.append(_constraint(duty.deadline))
     if constraints:
         out["constraint"] = constraints
     if duty.consequences:
-        out["consequence"] = [_duty(child) for child in duty.consequences]
+        out["consequence"] = [_duty(child, include_odrl_l=include_odrl_l) for child in duty.consequences]
     return out
 
 
-def _rule(rule: RuleIR, index: int, policy: PolicyIR) -> dict[str, Any]:
+def _rule(rule: RuleIR, index: int, policy: PolicyIR, *, include_odrl_l: bool = False) -> dict[str, Any]:
     if rule.modality == "obligation":
         out: dict[str, Any] = {"type": "Duty", "action": _action(rule)}
     else:
@@ -118,6 +121,8 @@ def _rule(rule: RuleIR, index: int, policy: PolicyIR) -> dict[str, Any]:
         out["assignee"] = mint_iri(rule.assignee, PARTY_PREFIX)
     if rule.assigner and rule.assigner != policy.assigner:
         out["assigner"] = mint_iri(rule.assigner, PARTY_PREFIX)
+    if include_odrl_l and rule.modality == "permission" and rule.strong:
+        out["odrl-l:stronglyPermitted"] = True
     if rule.constraints:
         out["constraint"] = [_constraint(node) for node in rule.constraints]
     if rule.duties:
@@ -126,7 +131,7 @@ def _rule(rule: RuleIR, index: int, policy: PolicyIR) -> dict[str, Any]:
         for duty in rule.duties:
             prop = prop_map.get(duty.role)
             if prop:
-                by_role.setdefault(prop, []).append(_duty(duty))
+                by_role.setdefault(prop, []).append(_duty(duty, include_odrl_l=include_odrl_l))
         out.update(by_role)
     return out
 
@@ -144,11 +149,19 @@ def compile_doc(ir: PolicyIR) -> dict[str, Any]:
     """Compile ``ir`` to a compact ODRL 2.2 JSON-LD document."""
     if not ir.rules:
         raise CompileError("no rules to compile")
+    profile_names = parse_profile_names(ir.profile)
+    is_extended = ir.profile != "core"
+    include_odrl_l = "odrl-l" in profile_names or "dataspace" in profile_names
+    ctx_ext = context_extensions_for(ir.profile) if is_extended else {}
+    context: Any = [ODRL_CONTEXT, ctx_ext] if ctx_ext else ODRL_CONTEXT
     doc: dict[str, Any] = {
-        "@context": ODRL_CONTEXT,
+        "@context": context,
         "type": ir.policy_type,
         "uid": _policy_uid(ir),
     }
+    if is_extended:
+        uris = [PROFILES[name].uri for name in profile_names]
+        doc["profile"] = uris[0] if len(uris) == 1 else uris
     if ir.conflict_strategy:
         doc["conflict"] = ir.conflict_strategy
     if ir.assigner:
@@ -161,7 +174,7 @@ def compile_doc(ir: PolicyIR) -> dict[str, Any]:
         ("obligation", "obligation"),
     ):
         compiled = [
-            _rule(rule, index, ir)
+            _rule(rule, index, ir, include_odrl_l=include_odrl_l)
             for index, rule in enumerate(ir.rules)
             if rule.modality == modality
         ]

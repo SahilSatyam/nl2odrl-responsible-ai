@@ -1,5 +1,5 @@
 {
- "ir_version": "1.2",
+ "ir_version": "1.3",
  "schema": {
   "$defs": {
    "AmbiguityFlag": {
@@ -96,58 +96,12 @@
       "type": "string"
      },
      "left_operand": {
-      "enum": [
-       "absolutePosition",
-       "absoluteSpatialPosition",
-       "absoluteTemporalPosition",
-       "absoluteSize",
-       "count",
-       "dateTime",
-       "delayPeriod",
-       "deliveryChannel",
-       "elapsedTime",
-       "event",
-       "fileFormat",
-       "industry",
-       "language",
-       "media",
-       "meteredTime",
-       "payAmount",
-       "percentage",
-       "product",
-       "purpose",
-       "recipient",
-       "relativePosition",
-       "relativeSpatialPosition",
-       "relativeTemporalPosition",
-       "relativeSize",
-       "resolution",
-       "spatial",
-       "spatialCoordinates",
-       "systemDevice",
-       "timeInterval",
-       "unitOfCount",
-       "version",
-       "virtualLocation"
-      ],
+      "minLength": 1,
       "title": "Left Operand",
       "type": "string"
      },
      "operator": {
-      "enum": [
-       "eq",
-       "gt",
-       "gteq",
-       "lt",
-       "lteq",
-       "neq",
-       "isA",
-       "hasPart",
-       "isPartOf",
-       "isAllOf",
-       "isAnyOf",
-       "isNoneOf"
-      ],
+      "minLength": 1,
       "title": "Operator",
       "type": "string"
      },
@@ -204,49 +158,7 @@
     "description": "A duty attached to a rule or parent duty (``odrl:duty``, ``odrl:remedy``, ``odrl:consequence``).",
     "properties": {
      "action": {
-      "enum": [
-       "use",
-       "grantUse",
-       "aggregate",
-       "annotate",
-       "anonymize",
-       "archive",
-       "concurrentUse",
-       "derive",
-       "digitize",
-       "display",
-       "distribute",
-       "execute",
-       "extract",
-       "give",
-       "index",
-       "install",
-       "modify",
-       "move",
-       "play",
-       "present",
-       "print",
-       "read",
-       "reproduce",
-       "sell",
-       "stream",
-       "textToSpeech",
-       "transfer",
-       "transform",
-       "translate",
-       "acceptTracking",
-       "attribute",
-       "compensate",
-       "delete",
-       "ensureExclusivity",
-       "include",
-       "inform",
-       "nextPolicy",
-       "obtainConsent",
-       "reviewPolicy",
-       "uninstall",
-       "watermark"
-      ],
+      "minLength": 1,
       "title": "Action",
       "type": "string"
      },
@@ -284,6 +196,18 @@
       ],
       "default": null,
       "title": "Assignee"
+     },
+     "authority": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Authority"
      },
      "constraints": {
       "items": {
@@ -413,49 +337,7 @@
       "type": "string"
      },
      "action": {
-      "enum": [
-       "use",
-       "grantUse",
-       "aggregate",
-       "annotate",
-       "anonymize",
-       "archive",
-       "concurrentUse",
-       "derive",
-       "digitize",
-       "display",
-       "distribute",
-       "execute",
-       "extract",
-       "give",
-       "index",
-       "install",
-       "modify",
-       "move",
-       "play",
-       "present",
-       "print",
-       "read",
-       "reproduce",
-       "sell",
-       "stream",
-       "textToSpeech",
-       "transfer",
-       "transform",
-       "translate",
-       "acceptTracking",
-       "attribute",
-       "compensate",
-       "delete",
-       "ensureExclusivity",
-       "include",
-       "inform",
-       "nextPolicy",
-       "obtainConsent",
-       "reviewPolicy",
-       "uninstall",
-       "watermark"
-      ],
+      "minLength": 1,
       "title": "Action",
       "type": "string"
      },
@@ -624,11 +506,12 @@
     "type": "string"
    },
    "ir_version": {
-    "default": "1.2",
+    "default": "1.3",
     "enum": [
      "1.0",
      "1.1",
-     "1.2"
+     "1.2",
+     "1.3"
     ],
     "title": "Ir Version",
     "type": "string"
@@ -744,5 +627,5 @@
   "title": "PolicyIR",
   "type": "object"
  },
- "sha256": "0fa3744ff285e6a9cc2bedb14b5fb2dc956ad6a3190763036f7cb91c7f722755"
+ "sha256": "22f4434c3594a1d654faf9028f047220142cae25ad0d66c707141c447f4da355"
 }
