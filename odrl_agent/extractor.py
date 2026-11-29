@@ -437,6 +437,28 @@ class Extractor:
         kept = [c.strip() for c in clauses if c.strip() and c.strip() in text]
         return kept or split_sentences(text)
 
+    def extract(
+        self,
+        text: str,
+        clauses: list[str] | None,
+        *,
+        complex_input: bool,
+        retry_note: str | None = None,
+    ) -> ExtractResult:
+        model = self.route.strong if complex_input else self.route.fast
+        messages = [
+            {"role": "system", "content": _system_prompt()},
+            {"role": "user", "content": _source_block(text, clauses)},
+        ]
+        if retry_note:
+            messages.append({"role": "user", "content": retry_note})
+        try:
+            raw = self.llm.complete_json(model=model, messages=messages, schema=self._schema)
+        except TruncatedOutputError as exc:
+            return ExtractResult(None, None, [f"truncated output: {exc}"], model)
+        ir, errors = parse_ir(raw)
+        return ExtractResult(ir, raw, errors, model)
+
     def rewrite(self, text: str) -> list[str]:
         """One fast-model call to resolve implicit cross-references.
 
@@ -493,29 +515,6 @@ class Extractor:
         if not squashed or squashed not in haystack:
             return None
         return answer
-
-    def extract(
-        self,
-        text: str,
-        clauses: list[str] | None,
-        *,
-        complex_input: bool,
-        retry_note: str | None = None,
-    ) -> ExtractResult:
-        model = self.route.strong if complex_input else self.route.fast
-        messages = [
-            {"role": "system", "content": _system_prompt()},
-            {"role": "user", "content": _source_block(text, clauses)},
-        ]
-        if retry_note:
-            messages.append({"role": "user", "content": retry_note})
-        try:
-            raw = self.llm.complete_json(model=model, messages=messages, schema=self._schema)
-        except TruncatedOutputError as exc:
-            return ExtractResult(None, None, [f"truncated output: {exc}"], model)
-        ir, errors = parse_ir(raw)
-        return ExtractResult(ir, raw, errors, model)
-
     def repair(
         self, text: str, previous: dict[str, Any] | None, violations: list[str]
     ) -> ExtractResult:

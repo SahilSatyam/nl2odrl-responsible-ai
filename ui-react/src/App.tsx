@@ -106,12 +106,18 @@ function ModelSetupDialog({ initial, onClose, onSaved }: { initial: ModelSetting
   const save = useCallback(async () => {
     setSaving(true); setError('');
     try {
-      const s = await api.saveSettings({ base_url: baseUrl.trim(), api_key: apiKey.trim() });
+      const s = await api.saveSettings({
+        base_url: baseUrl.trim(),
+        model: model.trim(),
+        strong_model: strongModel.trim(),
+        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+        ...(tokens !== undefined ? { max_tokens: tokens } : {}),
+      });
       onSaved(s);
       onClose();
     } catch (e) { setError(e instanceof Error ? e.message : 'save failed'); }
     finally { setSaving(false); }
-  }, [baseUrl, apiKey, onSaved, onClose]);
+  }, [baseUrl, model, strongModel, apiKey, tokens, onSaved, onClose]);
   return (
     <div className="overlay" onClick={onClose} role="presentation">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="setup-title" onClick={(e) => e.stopPropagation()}>
@@ -120,6 +126,9 @@ function ModelSetupDialog({ initial, onClose, onSaved }: { initial: ModelSetting
         <label className="field">Base URL<input type="text" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.openai.com/v1" inputMode="url" /></label>
         <label className="field">Model<input type="text" value={model} onChange={(e) => setModel(e.target.value)} placeholder="e.g. gpt-4o, llama-3.3-70b, muse-spark-1.3" autoComplete="off" spellCheck={false} /></label>
         <label className="field">API key<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={initial?.api_key_set ? 'Saved — enter a new key to replace it' : 'Paste the key'} autoComplete="off" /></label>
+        <label className="field">Stronger model (optional; used for complex policies and repairs)<input type="text" value={strongModel} onChange={(e) => setStrongModel(e.target.value)} placeholder="Leave empty to use the model above" autoComplete="off" spellCheck={false} /></label>
+        <label className="field">Max output tokens per call (optional, 1–128000)<input type="text" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="8000" inputMode="numeric" /></label>
+        <p className="status">The endpoint must speak the OpenAI chat-completions API and support JSON-schema structured output.</p>
         {error ? <p className="status" role="alert">{error}</p> : null}
         <div className="row">
           <button className="btn primary" disabled={saving || !baseUrl.trim() || !model.trim() || !keyReady || !tokensOk} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>

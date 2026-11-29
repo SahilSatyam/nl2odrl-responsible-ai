@@ -227,9 +227,11 @@ re-grounded, recompiled and re-checked. A run gets one decision, so a draft is p
 Any OpenAI-compatible `{LLAMA_BASE_URL}/chat/completions` endpoint works (default model `muse-spark-1.3`).
 
 ```bash
-export LLAMA_API_KEY=<your-key>        # sent as a header, never logged or traced
+export LLAMA_API_KEY=<your-key>      # header only, never logged or traced
 export LLAMA_BASE_URL=<your-endpoint>/v1
+export LLAMA_MODEL=<model-id>        # default: muse-spark-1.3
 # optional (defaults shown):
+# export LLAMA_STRONG_MODEL=         # complex extracts + repairs; empty = LLAMA_MODEL
 # export LLAMA_TIMEOUT_S=60
 # export LLAMA_MAX_TOKENS=8000
 ```

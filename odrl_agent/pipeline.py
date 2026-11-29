@@ -60,7 +60,6 @@ from odrl_agent.tools import SAVE_ODRL, VALIDATE_ODRL, ToolRegistry
 
 PIPELINE_ID = "pipeline/v1"
 MAX_REPAIRS = 2
-
 #: Sent once when the model returns no rules and flags no ambiguity.
 EMPTY_EXTRACT_NOTE = (
     "Your previous reply had an empty \"rules\" list and no ambiguities. Encode every "
@@ -731,6 +730,7 @@ def convert(
         and not result.ir.rules
         and not result.ir.ambiguities
         and not unresolved_refs
+        and not _looks_contradictory(source)
     ):
         # An empty IR with no ambiguity is an unexplained miss, not a decision.
         # Re-extract once; the shrink-only repair loop cannot add rules.
@@ -836,8 +836,6 @@ def convert(
     if source.strip() and not final.rules and not final.ambiguities:
         stage("backstop", reason="empty-policy")
         if retried_empty and "temporarily" not in source.casefold() and "allow access" not in source.casefold():
-            # The bounded empty-extract retry has already exhausted its second
-            # extraction; do not spend repair or slot calls on a fully named grant.
             final = final.model_copy(update={"ambiguities": []})
         else:
             final = _backstop_empty_policy(source, final, extractor, call)
