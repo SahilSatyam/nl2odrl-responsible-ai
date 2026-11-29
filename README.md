@@ -84,11 +84,11 @@ baseline and are not yet re-measured.
 | Layer | Components | Code |
 |---|---|---|
 | Studio | React UI built into `ui/`, served by the API | `ui-react/`, `ui/` |
-| Service | FastAPI on Uvicorn (single-user, no login), run registry with worker pool and queue, SQLite | `odrl_agent/app.py`, `web.py`, `db.py` |
-| Pipeline | Extract → ground → compile → SHACL → repair → save | `odrl_agent/pipeline.py` |
-| Deterministic core | Grounder, compiler, SHACL, Z3 reasoning (no model calls) | `grounder.py`, `compiler.py`, `reasoning.py` |
-| Governance | Publish gate with human-in-the-loop hold | `publish.py` |
-| Audit | Hash-chained trace JSONL, verifiers with PASS/FAIL verdicts | `verifiers.py`, [`agentcrash-core`](https://pypi.org/project/agentcrash-core/) |
+| Service | FastAPI on Uvicorn (single-user, no login), in-memory model settings (`/api/settings`), run registry with worker pool and queue, SQLite | `odrl_agent/app.py`, `web.py`, `db.py` |
+| Pipeline | Rewrite → 3-way route → extract (or parallel) → ground → normalise → compile → verify → repair → draft | `odrl_agent/pipeline.py`, `extractor.py` |
+| Deterministic core | Grounder + KB, carve/DNF normaliser, compiler, SHACL + 4 profiles, Z3 reasoning, UFO-L positions, reflection gate (no model calls) | `grounder.py`, `kb.py`, `normalise.py`, `carve.py`, `compiler.py`, `odrl.py`, `profiles.py`, `reasoning.py`, `positions.py`, `reflect.py` |
+| Governance | Publish gate with human-in-the-loop hold; ODRE runtime enforcement adapter | `publish.py`, `enforce.py` |
+| Audit | Hash-chained trace + AgentCrash SDK JSONL, 10 invariants (5 base + 5 gate) with PASS/FAIL verdicts | `instrument.py`, `verifiers.py`, [`agentcrash-core`](https://pypi.org/project/agentcrash-core/) |
 
 ## Quick start
 
@@ -116,23 +116,22 @@ odrl-host run --scenario odrl_convert --seed 42   # live model, needs a key
 
 ```mermaid
 flowchart LR
-    NL[NL access request] --> X[extract<br/>1 structured call → PolicyIR]
-    X --> G[ground spans]
-    G --> C[compile<br/>deterministic]
-    C --> S[SHACL verify]
-    S -- violations --> R[repair ≤ 2<br/>shrink-only]
+    NL[NL access request] --> RW[rewrite + 3-way route<br/>SIMPLE · PARALLEL · RECURSIVE]
+    RW --> X[extract<br/>PolicyIR or parallel merge]
+    X --> G[ground spans, KB & entities]
+    G --> N[carve / DNF normalise<br/>& compile deterministic]
+    N --> S[SHACL + profiles<br/>Z3 + reflection F1]
+    S -- violations --> R[repair ≤ 2<br/>shrink-only + SCR]
     R --> G
-    S --> D[draft + validate_odrl + save_odrl]
+    S --> D[publish gate<br/>auto save_odrl or HITL hold]
     D --> O[ODRL 2.2 JSON-LD]
-    D --> TR[trace JSONL + state]
-    TR --> V[agentcrash check<br/>+ odrl_agent.verifiers]
+    D --> TR[trace + SDK JSONL + state]
+    TR --> V[agentcrash check<br/>+ 10 odrl_agent.verifiers]
     V --> VD[verdict PASS or FAIL]
-    SH[SHACL shapes<br/>odrl-2.2-shapes] -.-> S
+    SH[SHACL shapes + 4 profiles] -.-> S
 ```
 
-The framework never owns the pipeline. The IR (`ir.py`), extractor (`extractor.py`, `llm.py`),
-compiler (`compiler.py`), stages (`pipeline.py`), tools and persistence all live in `odrl_agent/`.
-`agentcrash-core` supplies hash-chained traces and deterministic verification.
+The framework never owns the pipeline. The IR (`ir.py`), router/extractor (`extractor.py`, `llm.py`), compiler & normaliser (`compiler.py`, `normalise.py`, `carve.py`), profiles & KB (`profiles.py`, `kb.py`), checks (`grounder.py`, `odrl.py`, `reasoning.py`, `positions.py`, `reflect.py`), runtime enforcer (`enforce.py`), stages (`pipeline.py`), tools and persistence all live in `odrl_agent/`. `agentcrash-core` supplies hash-chained traces and deterministic verification.
 
 ### One run, end to end
 
@@ -185,9 +184,9 @@ sequenceDiagram
     participant V as Verifiers
     P->>M: source text (untrusted) + PolicyIR schema
     M-->>P: PolicyIR JSON
-    P->>P: schema check → ground spans → compile → SHACL
+    P->>P: schema check → ground spans/KB → compile → SHACL + Z3
     alt violations
-        P->>M: structured violation report (repair ≤ 2, shrink-only)
+        P->>M: structured violations + SCR hints (repair ≤ 2, shrink-only)
         M-->>P: corrected PolicyIR
     end
     P->>L: validate_odrl → read version → one fresh save
@@ -295,7 +294,7 @@ CI runs the suite on Python 3.11 to 3.13, the chaos gate (`odrl-host chaos`), an
 
 | Path | Role |
 |---|---|
-| `odrl_agent/` | Converter: IR, extractor, compiler, grounder, reasoning, pipeline, publish gate, FastAPI app, verifiers, `odrl-host` CLI |
+| `odrl_agent/` | Converter: IR, router/extractor, normaliser, compiler, grounder/KB, Z3 reasoning, reflection, runtime enforcer, pipeline, publish gate, FastAPI app, verifiers, `odrl-host` CLI |
 | `ui-react/` | Studio source (React); builds into `ui/` |
 | `ui/` | Built studio assets served by `odrl-host serve` |
 | `scenarios/` | `odrl_convert` and `odrl_convert_poisoned` run scenarios |
@@ -304,5 +303,5 @@ CI runs the suite on Python 3.11 to 3.13, the chaos gate (`odrl-host chaos`), an
 | `benchmarks/` | Baseline cases and results, smoke set |
 | `prompts/` | DSPy probe instruction pack |
 | `tests/`, `tests/fixtures/` | Test suite and frozen golden traces |
-| `docs/` | Architecture and sequence diagram assets |
+| `docs/` | Walkthrough guide, examples, and architecture/sequence diagram assets |
 | `.github/workflows/ci.yml` | Tests, chaos gate and PII guardrail on Python 3.11 to 3.13 |
