@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "NL → ODRL: Convert, Check, Review",
+    "output": ".archify/sequence-nl2odrl-20261129-135900/nl2odrl-sequence.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/SahilSatyam/nl2odrl-responsible-ai.git",
+      "revision": "d30fb223367f4cddfe742f14b256998f535d3211"
+    }
+  },
+  "participants": [
+    { "id": "user", "type": "external", "label": "Reviewer", "sublabel": "local user" },
+    {
+      "id": "studio",
+      "type": "frontend",
+      "label": "Studio UI",
+      "sublabel": "React, ui-react/",
+      "sources": [
+        { "path": "ui-react/src/api.ts", "line": 68, "end_line": 110 }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "FastAPI app",
+      "sublabel": "app.py + RunRegistry",
+      "sources": [
+        { "path": "odrl_agent/app.py", "line": 150, "end_line": 231 },
+        { "path": "odrl_agent/web.py", "line": 518, "end_line": 557 }
+      ]
+    },
+    {
+      "id": "pipeline",
+      "type": "backend",
+      "label": "Pipeline",
+      "sublabel": "pipeline.py",
+      "sources": [
+        { "path": "odrl_agent/pipeline.py", "line": 644, "end_line": 762 },
+        { "path": "odrl_agent/pipeline.py", "line": 1010, "end_line": 1156 }
+      ]
+    },
+    {
+      "id": "model",
+      "type": "external",
+      "label": "LLM",
+      "sublabel": "untrusted extractor",
+      "sources": [
+        { "path": "odrl_agent/extractor.py", "line": 493, "end_line": 604 },
+        { "path": "odrl_agent/llm.py", "line": 74, "end_line": 98 }
+      ]
+    },
+    {
+      "id": "checks",
+      "type": "security",
+      "label": "Checks",
+      "sublabel": "ground, SHACL, Z3",
+      "sources": [
+        { "path": "odrl_agent/grounder.py", "line": 341, "end_line": 424 },
+        { "path": "odrl_agent/reasoning.py", "line": 555, "end_line": 618 },
+        { "path": "odrl_agent/reflect.py", "line": 224, "end_line": 293 }
+      ]
+    },
+    {
+      "id": "gate",
+      "type": "security",
+      "label": "Publish gate",
+      "sublabel": "publish.py",
+      "sources": [
+        { "path": "odrl_agent/publish.py", "line": 163, "end_line": 313 },
+        { "path": "odrl_agent/pipeline.py", "line": 602, "end_line": 641 }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "SQLite + Trace",
+      "sublabel": "db.py + JSONL",
+      "sources": [
+        { "path": "odrl_agent/db.py", "line": 94, "end_line": 120 },
+        { "path": "odrl_agent/instrument.py", "line": 51, "end_line": 110 }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 145, "to": 286, "label": "Submit" },
+    { "from": 304, "to": 652, "label": "Convert, check and repair" },
+    { "from": 670, "to": 836, "label": "Human review" }
+  ],
+  "messages": [
+    { "id": "paste", "from": "user", "to": "studio", "y": 170, "label": "paste policy text", "variant": "default" },
+    { "id": "convert", "from": "studio", "to": "api", "y": 200, "label": "POST /api/convert", "variant": "emphasis" },
+    { "id": "accepted", "from": "api", "to": "studio", "y": 230, "label": "202 + run key", "variant": "return" },
+    { "id": "events-open", "from": "studio", "to": "api", "y": 260, "label": "GET /api/runs/{key}/events", "variant": "default" },
+    { "id": "start", "from": "api", "to": "pipeline", "y": 330, "label": "dequeue, rewrite & 3-way route", "variant": "default" },
+    { "id": "extract", "from": "pipeline", "to": "model", "y": 360, "label": "extract PolicyIR (or parallel)", "variant": "emphasis" },
+    { "id": "ir", "from": "model", "to": "pipeline", "y": 390, "label": "PolicyIR JSON", "variant": "return" },
+    { "id": "verify", "from": "pipeline", "to": "checks", "y": 420, "label": "ground, compile, SHACL, Z3, F1", "variant": "security" },
+    { "id": "violations", "from": "checks", "to": "pipeline", "y": 450, "label": "violations + findings", "variant": "return" },
+    { "id": "repair", "from": "pipeline", "to": "model", "y": 480, "label": "repair <= 2, shrink-only + SCR", "variant": "dashed" },
+    { "id": "normalise", "from": "pipeline", "to": "checks", "y": 510, "label": "normalise, UFO-L, final verify", "variant": "security" },
+    { "id": "draft", "from": "pipeline", "to": "gate", "y": 540, "label": "draft + findings", "variant": "security" },
+    { "id": "publish-or-hold", "from": "gate", "to": "db", "y": 570, "label": "publish if clean, else hold", "variant": "default" },
+    { "id": "save-run", "from": "pipeline", "to": "db", "y": 600, "label": "save run, trace JSONL, SDK, verdict", "variant": "dashed" },
+    { "id": "sse", "from": "api", "to": "studio", "y": 630, "label": "SSE: status, trace, end", "variant": "return" },
+    { "id": "open-review", "from": "user", "to": "studio", "y": 696, "label": "open Review tab", "variant": "default" },
+    { "id": "list-drafts", "from": "studio", "to": "api", "y": 726, "label": "GET /api/drafts", "variant": "default" },
+    { "id": "decide", "from": "studio", "to": "api", "y": 756, "label": "POST /api/runs/{key}/publish", "variant": "emphasis" },
+    { "id": "decision", "from": "api", "to": "gate", "y": 786, "label": "approve, edit or reject + reason", "variant": "security" },
+    { "id": "record", "from": "gate", "to": "db", "y": 816, "label": "re-verify + record decision once", "variant": "default" }
+  ],
+  "activations": [
+    { "participant": "pipeline", "from": 324, "to": 608, "type": "backend" },
+    { "participant": "checks", "from": 415, "to": 456, "type": "security" },
+    { "participant": "checks", "from": 505, "to": 518, "type": "security" },
+    { "participant": "gate", "from": 535, "to": 578, "type": "security" },
+    { "participant": "gate", "from": 781, "to": 824, "type": "security" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Model is untrusted",
+      "items": [
+        "The LLM only returns a PolicyIR. It never calls tools and never writes ODRL.",
+        "Model settings live in server memory via POST /api/settings (no key echo).",
+        "Repairs (<= 2) use SCR hints and may narrow grants, never widen them."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Routing & Normalisation",
+      "items": [
+        "Cross-refs are inlined deterministically; 3-way router picks SIMPLE, PARALLEL, or RECURSIVE.",
+        "Optional DNF carving/normalisation and reflection fidelity run deterministically."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Gate & Audit",
+      "items": [
+        "Only a clean draft auto-publishes once via version-checked save_odrl.",
+        "Everything else waits in Review; hash-chained traces + SDK sidecar feed 8 verifiers."
+      ]
+    }
+  ]
+}

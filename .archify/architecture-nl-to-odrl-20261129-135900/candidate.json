@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "NL-to-ODRL: Studio, SOTA Pipeline & Audit Trail",
+    "output": ".archify/architecture-nl-to-odrl-20261129-135900/nl-to-odrl-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/SahilSatyam/nl2odrl-responsible-ai.git",
+      "revision": "d30fb223367f4cddfe742f14b256998f535d3211"
+    }
+  },
+  "components": [
+    {
+      "id": "users",
+      "type": "external",
+      "label": "Policy author",
+      "sublabel": "browser",
+      "pos": [40, 40],
+      "size": [130, 60]
+    },
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "Studio UI",
+      "sublabel": "React, built to ui/",
+      "pos": [260, 40],
+      "size": [140, 60],
+      "sources": [
+        { "path": "ui-react/src/api.ts", "line": 68, "end_line": 82 }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "FastAPI app",
+      "sublabel": "Uvicorn :8901, SSE",
+      "pos": [480, 40],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/app.py", "line": 64, "end_line": 80 },
+        { "path": "odrl_agent/app.py", "line": 150, "end_line": 166 },
+        { "path": "odrl_agent/app.py", "line": 190, "end_line": 231 }
+      ]
+    },
+    {
+      "id": "settings",
+      "type": "security",
+      "label": "Model settings",
+      "sublabel": "in-memory, no key echo",
+      "tag": "single-user",
+      "pos": [480, 180],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/web.py", "line": 802, "end_line": 856 },
+        { "path": "odrl_agent/app.py", "line": 137, "end_line": 147 }
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "backend",
+      "label": "Run registry",
+      "sublabel": "worker pool + queue",
+      "pos": [700, 40],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/web.py", "line": 518, "end_line": 557 },
+        { "path": "odrl_agent/web.py", "line": 360, "end_line": 392 }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite",
+      "sublabel": "runs, verdicts, ODRL",
+      "pos": [700, 180],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/db.py", "line": 94, "end_line": 120 }
+      ]
+    },
+    {
+      "id": "pipeline",
+      "type": "backend",
+      "label": "Pipeline",
+      "sublabel": "rewrite, route, stages",
+      "pos": [920, 40],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/pipeline.py", "line": 644, "end_line": 735 },
+        { "path": "odrl_agent/pipeline.py", "line": 1010, "end_line": 1053 }
+      ]
+    },
+    {
+      "id": "bench",
+      "type": "backend",
+      "label": "Bench & CLI",
+      "sublabel": "240 gold cases, gates",
+      "pos": [1140, 40],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/bench/runner.py", "line": 38, "end_line": 57 },
+        { "path": "odrl_agent/cli.py", "line": 65, "end_line": 80 }
+      ]
+    },
+    {
+      "id": "extractor",
+      "type": "backend",
+      "label": "Extractor",
+      "sublabel": "parallel/repair + SCR",
+      "tag": "only model caller",
+      "pos": [920, 180],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/extractor.py", "line": 493, "end_line": 556 },
+        { "path": "odrl_agent/extractor.py", "line": 586, "end_line": 604 },
+        { "path": "odrl_agent/extractor.py", "line": 672, "end_line": 708 }
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "Model endpoint",
+      "sublabel": "OpenAI-compatible",
+      "pos": [1140, 180],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/llm.py", "line": 74, "end_line": 98 }
+      ]
+    },
+    {
+      "id": "grounder",
+      "type": "security",
+      "label": "Grounder + KB",
+      "sublabel": "spans, entities, KB",
+      "pos": [920, 320],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/grounder.py", "line": 341, "end_line": 424 },
+        { "path": "odrl_agent/pipeline.py", "line": 341, "end_line": 364 }
+      ]
+    },
+    {
+      "id": "compiler",
+      "type": "backend",
+      "label": "Compiler + DNF",
+      "sublabel": "carve, normalise, LD",
+      "pos": [700, 320],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/compiler.py", "line": 148, "end_line": 229 },
+        { "path": "odrl_agent/normalise.py", "line": 427, "end_line": 446 }
+      ]
+    },
+    {
+      "id": "shacl",
+      "type": "security",
+      "label": "SHACL + Profiles",
+      "sublabel": "ODRL 2.2 + 4 profiles",
+      "pos": [480, 320],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/odrl.py", "line": 165, "end_line": 195 },
+        { "path": "odrl_agent/profiles.py", "line": 133, "end_line": 160 }
+      ]
+    },
+    {
+      "id": "reasoning",
+      "type": "backend",
+      "label": "Z3 + Reflection",
+      "sublabel": "conflicts, UFO-L, F1",
+      "pos": [260, 320],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/reasoning.py", "line": 555, "end_line": 618 },
+        { "path": "odrl_agent/reflect.py", "line": 224, "end_line": 293 }
+      ]
+    },
+    {
+      "id": "publish",
+      "type": "security",
+      "label": "Publish gate",
+      "sublabel": "auto or HITL hold",
+      "tag": "exactly once",
+      "pos": [260, 460],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/publish.py", "line": 163, "end_line": 234 },
+        { "path": "odrl_agent/pipeline.py", "line": 602, "end_line": 641 }
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Record store",
+      "sublabel": "save_odrl, versioned",
+      "pos": [40, 460],
+      "size": [130, 60],
+      "sources": [
+        { "path": "odrl_agent/tools.py", "line": 82, "end_line": 120 },
+        { "path": "odrl_agent/tools.py", "line": 211, "end_line": 248 }
+      ]
+    },
+    {
+      "id": "traces",
+      "type": "database",
+      "label": "Trace + SDK JSONL",
+      "sublabel": "hash-chained, HMAC",
+      "pos": [480, 460],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/instrument.py", "line": 51, "end_line": 110 },
+        { "path": "odrl_agent/pipeline.py", "line": 1070, "end_line": 1156 }
+      ]
+    },
+    {
+      "id": "verifiers",
+      "type": "security",
+      "label": "Verifiers",
+      "sublabel": "8 invariants, PASS/FAIL",
+      "pos": [700, 460],
+      "size": [140, 60],
+      "sources": [
+        { "path": "odrl_agent/verifiers.py", "line": 219, "end_line": 366 }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Deterministic code, no model calls",
+      "wraps": ["grounder", "compiler", "shacl", "reasoning"]
+    }
+  ],
+  "connections": [
+    { "id": "e1", "from": "users", "to": "ui", "label": "browser" },
+    { "id": "e2", "from": "ui", "to": "api", "label": "/api", "variant": "emphasis" },
+    { "id": "e3", "from": "api", "to": "settings", "label": "/api/settings", "variant": "security" },
+    { "id": "e4", "from": "api", "to": "registry", "label": "enqueue" },
+    { "id": "e5", "from": "registry", "to": "pipeline", "label": "convert", "variant": "emphasis" },
+    { "id": "e6", "from": "registry", "to": "sqlite", "label": "persist" },
+    { "id": "e7", "from": "bench", "to": "pipeline", "label": "gates", "variant": "dashed" },
+    { "id": "e8", "from": "pipeline", "to": "extractor", "label": "route + extract" },
+    { "id": "e9", "from": "extractor", "to": "llm", "label": "JSON call" },
+    { "id": "e10", "from": "extractor", "to": "grounder", "label": "PolicyIR", "variant": "emphasis" },
+    { "id": "e11", "from": "grounder", "to": "compiler", "label": "grounded" },
+    { "id": "e12", "from": "compiler", "to": "shacl", "label": "JSON-LD" },
+    { "id": "e13", "from": "shacl", "to": "reasoning", "label": "valid" },
+    { "id": "e14", "from": "reasoning", "to": "publish", "label": "draft", "variant": "emphasis" },
+    { "id": "e15", "from": "publish", "to": "store", "label": "save_odrl" },
+    { "id": "e16", "from": "publish", "to": "traces", "label": "trace + SDK", "variant": "dashed" },
+    { "id": "e17", "from": "traces", "to": "verifiers", "label": "judge", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Flow & SOTA Pipeline",
+      "items": [
+        "Single-user Studio posts to /api/convert; Model settings stay in server memory via /api/settings",
+        "Cross-ref rewriter + 3-way router dispatch SIMPLE, PARALLEL, or RECURSIVE extraction",
+        "Deterministic core grounds entities/KB, normalises DNF, checks SHACL profiles, Z3, UFO-L & reflection"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Safety & Audit",
+      "items": [
+        "Repair (<= 2 rounds) uses SCR hints and may only narrow permissions, never widen them",
+        "Only clean drafts auto-publish once via version-checked save_odrl; others wait in Review",
+        "AgentCrash SDK + hash-chained traces feed 8 independent PASS/FAIL verifiers"
+      ]
+    }
+  ]
+}
