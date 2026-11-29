@@ -35,6 +35,7 @@ include = ["odrl_agent*"]
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["jury: optional LLM jury telemetry tests"]
 
 [tool.ruff]
 line-length = 100

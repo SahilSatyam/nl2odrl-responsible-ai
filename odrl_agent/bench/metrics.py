@@ -169,10 +169,77 @@ def _simple_perm_set(ir_dict: dict[str, Any] | None) -> set[tuple] | None:
     return out
 
 
+def grammar_scores(results: list[dict[str, Any]]) -> dict[str, Any]:
+    scores: list[float] = []
+    errors: list[float] = []
+    e_vals: list[float] = []
+    for res in results:
+        block = res.get("eval", {}).get("grammar")
+        if not block:
+            scores.append(0.0)
+            errors.append(0.0)
+            e_vals.append(100.0)
+            continue
+        scores.append(float(block.get("score_pct", 0.0)))
+        errors.append(float(block.get("n_errors", 0)))
+        e_vals.append(float(block.get("e_grammar_pct", 100.0 - scores[-1])))
+    if not scores:
+        return {
+            "score_grammar_pct": None,
+            "e_grammar_pct": None,
+            "grammar_n_errors_mean": None,
+        }
+    return {
+        "score_grammar_pct": round(sum(scores) / len(scores), 2),
+        "e_grammar_pct": round(sum(e_vals) / len(e_vals), 2),
+        "grammar_n_errors_mean": round(sum(errors) / len(errors), 2),
+    }
+
+
+def semantic_scores(results: list[dict[str, Any]]) -> dict[str, Any]:
+    det_scores: list[float] = []
+    f1_vals: list[float] = []
+    jury_scores: list[float] = []
+    jury_agree: list[float] = []
+    compile_failures = 0
+    for res in results:
+        draft = res.get("draft") or {}
+        if draft.get("status") == "failed" or draft.get("odrl") is None:
+            compile_failures += 1
+        block = res.get("eval", {}).get("semantic")
+        if not block:
+            det_scores.append(0.0)
+            continue
+        det_scores.append(float(block.get("score_det_pct", 0.0)))
+        f1 = block.get("fidelity_f1")
+        if isinstance(f1, (int, float)):
+            f1_vals.append(float(f1))
+        j = block.get("score_jury_pct")
+        if isinstance(j, (int, float)):
+            jury_scores.append(float(j))
+        agree = block.get("jury_agreement_pct")
+        if isinstance(agree, (int, float)):
+            jury_agree.append(float(agree))
+    out: dict[str, Any] = {
+        "score_semantic_det_pct": round(sum(det_scores) / len(det_scores), 2) if det_scores else None,
+        "fidelity_f1_mean": round(sum(f1_vals) / len(f1_vals), 4) if f1_vals else None,
+        "compile_failure_count": compile_failures,
+        "score_semantic_jury_pct": (
+            round(sum(jury_scores) / len(jury_scores), 2) if jury_scores else None
+        ),
+        "jury_agreement_pct_mean": (
+            round(sum(jury_agree) / len(jury_agree), 2) if jury_agree else None
+        ),
+    }
+    return out
+
+
 def compute(results: list[dict[str, Any]]) -> dict[str, Any]:
     """All Phase 4.2 + Phase 2.4 metrics over ``results``. ``None`` means not applicable."""
     m: dict[str, Any] = {"cases": len(results)}
     m.update(checkpoint_scores(results))
+    m.update(grammar_scores(results))
+    m.update(semantic_scores(results))
 
     with_rules = [
         r for r in results
