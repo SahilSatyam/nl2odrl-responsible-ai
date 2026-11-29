@@ -11,7 +11,6 @@ Run from the repository root:
 """
 from __future__ import annotations
 
-import copy
 import json
 
 from odrl_agent import pipeline
@@ -35,13 +34,13 @@ def atomic(operand: str, op: str, value: str, value_type: str = "string") -> dic
             "right_operand": value, "value_type": value_type}  # fmt: skip
 
 
-EU = atomic("spatial", "eq", "European Union")
+EU = atomic("spatial", "isPartOf", "European Union")
 UNTIL = atomic("dateTime", "lteq", "2026-12-31", "date")
 AFTER_EXPIRY = atomic("dateTime", "gt", "2026-12-31", "date")
-COMMERCIAL = atomic("purpose", "eq", "commercial")
+COMMERCIAL = atomic("purpose", "isA", "commercial")
 DUTIES = [
-    {"action": "attribute", "target": DATASET},
-    {"action": "delete", "target": DATASET, "constraints": [AFTER_EXPIRY]},
+    {"action": "attribute", "role": "precondition", "target": DATASET},
+    {"action": "delete", "role": "precondition", "target": DATASET, "constraints": [AFTER_EXPIRY]},
 ]
 
 
@@ -59,7 +58,10 @@ def prohibition(action: str, constraints: list | None = None) -> dict:
     return rule
 
 
-# What the extractor returns first: no conflict strategy, as its prompt instructs.
+# What the extractor returns under the Phase 3 OSES prompt: set operators
+# (isPartOf / isA) with empty right_concepts (populated by kb.ground_constraints)
+# and precondition role on permission duties. No conflict_strategy guess, and
+# exact-action reasoning finds zero conflicts so no repair call is needed.
 FIRST_IR = {
     "analysis": "Acme grants read and derive access with EU and date limits, two duties and two denials.",
     "policy_type": "Agreement",
@@ -75,8 +77,6 @@ FIRST_IR = {
     "assumptions": [{"field": "rules.1.action", "assumed_value": "derive",
                      "reason": "ODRL 2.2 has no 'analyze' action"}],  # fmt: skip
 }
-# What a repair call returns after the Z3 check reports the use/read clash.
-REPAIRED_IR = {**copy.deepcopy(FIRST_IR), "conflict_strategy": "prohibit"}
 
 
 class PrintingRun:
@@ -94,7 +94,7 @@ class PrintingRun:
 
 def main() -> None:
     print("classify() ->", classify(TEXT), "\n")
-    replies = [{"clauses": [SENTENCE_1, SENTENCE_2]}, FIRST_IR, REPAIRED_IR, REPAIRED_IR]
+    replies = [{"clauses": [SENTENCE_1, SENTENCE_2]}, FIRST_IR]
     extractor = Extractor(scripted_llm(replies), ModelRoute())
     draft, doc = pipeline.convert(
         TEXT, extractor, PrintingRun(), None, pipeline.Grounder(trusted_parties=[])
