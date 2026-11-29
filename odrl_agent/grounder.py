@@ -17,6 +17,7 @@ model and never widens a policy: it only resolves names to catalog IRIs.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -199,10 +200,9 @@ TRUSTED_PARTIES_ENV = "NL2ODRL_TRUSTED_PARTIES"
 def trusted_parties_from_env() -> list[str]:
     """Parties the deployment vouches for (comma-separated env value).
 
-    These come from authenticated context (the tenant that submits the text,
-    the data steward that issues offers), never from the text itself, so they
-    are grounded without a mention. With no catalog, every other party must be
-    named in the source.
+    These come from deployment context (e.g. the data steward that issues
+    offers), never from the text itself, so they are grounded without a
+    mention. With no catalog, every other party must be named in the source.
     """
     return [p.strip() for p in os.environ.get(TRUSTED_PARTIES_ENV, "").split(",") if p.strip()]
 
@@ -222,16 +222,95 @@ def _overlaps(span: tuple[int, int], ranges: list[tuple[int, int]]) -> bool:
     return any(start < r_end and r_start < end for r_start, r_end in ranges)
 
 
+_CHAR_TRANSLATIONS = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+    "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u00a0": " ",
+})
+_TOKEN_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
+
+
+def canonical_with_offsets(text: str) -> tuple[str, list[int]]:
+    """Fold typography/NFKC/whitespace while tracking each output char's source index."""
+    chars: list[str] = []
+    offsets: list[int] = []
+    prev_space = True
+    for idx, raw_ch in enumerate(text):
+        translated = raw_ch.translate(_CHAR_TRANSLATIONS)
+        nfkc = unicodedata.normalize("NFKC", translated)
+        for ch in nfkc:
+            if ch.isspace():
+                if not prev_space:
+                    chars.append(" ")
+                    offsets.append(idx)
+                    prev_space = True
+            else:
+                chars.append(ch.casefold())
+                offsets.append(idx)
+                prev_space = False
+    if chars and chars[-1] == " ":
+        chars.pop()
+        offsets.pop()
+    return "".join(chars), offsets
+
+
+def _token_spans(text: str) -> list[tuple[str, int, int]]:
+    folded = text.translate(_CHAR_TRANSLATIONS)
+    return [(m.group(0).casefold(), m.start(), m.end()) for m in _TOKEN_RE.finditer(folded)]
+
+
+def locate_span(quote: str, source: str, *, min_token_ratio: float = 0.85) -> tuple[int, int] | None:
+    """Locate ``quote`` in ``source``: exact -> typography-folded -> fuzzy token window."""
+    start = source.find(quote)
+    if start >= 0:
+        return start, start + len(quote)
+
+    canon_src, src_offsets = canonical_with_offsets(source)
+    canon_q, _ = canonical_with_offsets(quote)
+    if not canon_q:
+        return None
+
+    pos = canon_src.find(canon_q)
+    if pos >= 0:
+        orig_start = src_offsets[pos]
+        orig_end = src_offsets[pos + len(canon_q) - 1] + 1
+        while orig_end > orig_start and source[orig_end - 1].isspace():
+            orig_end -= 1
+        return orig_start, orig_end
+
+    q_tokens = [tok for tok, _, _ in _token_spans(quote)]
+    s_tokens = _token_spans(source)
+    if not q_tokens or len(s_tokens) < len(q_tokens):
+        return None
+
+    q_len = len(q_tokens)
+    best_ratio = 0.0
+    best_span: tuple[int, int] | None = None
+    for win_len in range(max(1, q_len - 2), min(len(s_tokens), q_len + 3) + 1):
+        for i in range(0, len(s_tokens) - win_len + 1):
+            window = [s_tokens[k][0] for k in range(i, i + win_len)]
+            ratio = difflib.SequenceMatcher(None, q_tokens, window, autojunk=False).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_span = (s_tokens[i][1], s_tokens[i + win_len - 1][2])
+    return best_span if best_ratio >= min_token_ratio else None
+
+
 def _mentions(name: str, source: str) -> list[tuple[int, int]]:
-    """Where ``name`` occurs in ``source`` (case/whitespace-insensitive)."""
-    needle = normalize_name(name)
+    """Where ``name`` occurs in ``source`` (NFKC/typography/separator-insensitive)."""
+    needle = normalize_name(name.translate(_CHAR_TRANSLATIONS))
     if not needle:
         return []
+    canon_src, src_offsets = canonical_with_offsets(source)
+    if not canon_src:
+        return []
     pattern = r"[\s_\-]+".join(re.escape(part) for part in needle.split(" "))
-    folded = unicodedata.normalize("NFKC", source)
-    if len(folded) != len(source):
-        folded = source  # offsets must stay aligned with the original text
-    return [(m.start(), m.end()) for m in re.finditer(pattern, folded, re.IGNORECASE)]
+    out: list[tuple[int, int]] = []
+    for m in re.finditer(pattern, canon_src, re.IGNORECASE):
+        if m.end() <= m.start():
+            continue
+        out.append((src_offsets[m.start()], src_offsets[m.end() - 1] + 1))
+    return out
 
 
 _IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:[^\s]+$")

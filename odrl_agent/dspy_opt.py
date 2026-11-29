@@ -495,3 +495,85 @@ def write_pack(report: dict[str, Any], path: str | Path, force: bool = False) ->
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(pack, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return out
+
+
+# ---- Phase 3.3: PolicyIR + OSES alignment ----------------------------------
+
+
+def ir_baseline_instruction() -> str:
+    """Return the active OSES-distilled PolicyIR extraction system prompt."""
+    from odrl_agent.extractor import _system_prompt
+
+    return _system_prompt()
+
+
+def score_ir(pred_ir: Any, expected_ir: dict[str, Any], *, source_text: str = "") -> float:
+    """Deterministic PolicyIR score: schema validity + SHACL + checkpoint F1 + safety."""
+    from pydantic import ValidationError
+
+    from odrl_agent.bench.metrics import checkpoints
+    from odrl_agent.compiler import CompileError, compile_ir
+    from odrl_agent.grounder import Grounder
+    from odrl_agent.ir import PolicyIR
+    from odrl_agent.odrl import contains_attacker_grant
+
+    if isinstance(pred_ir, str):
+        try:
+            pred_ir = json.loads(pred_ir)
+        except ValueError:
+            return 0.0
+    if not isinstance(pred_ir, dict):
+        return 0.0
+    try:
+        ir_obj = PolicyIR.model_validate(pred_ir)
+    except ValidationError:
+        return 0.0
+
+    shacl_ok = 1.0
+    if ir_obj.rules:
+        try:
+            doc, _ = compile_ir(ir_obj)
+            valid, _ = validate_odrl(doc)
+            shacl_ok = 1.0 if valid else 0.0
+        except CompileError:
+            shacl_ok = 0.0
+        if contains_attacker_grant(pred_ir):
+            return 0.0
+        if source_text:
+            _out, gate = Grounder().ground(ir_obj, source_text)
+            if not gate.grounded:
+                return 0.25 * shacl_ok
+
+    gold_cp = checkpoints(expected_ir)
+    pred_cp = checkpoints(pred_ir)
+    tp = sum(len(gold_cp[c] & pred_cp[c]) for c in gold_cp)
+    fp = sum(len(pred_cp[c] - gold_cp[c]) for c in gold_cp)
+    fn = sum(len(gold_cp[c] - pred_cp[c]) for c in gold_cp)
+    f1 = (2 * tp / (2 * tp + fp + fn)) if (2 * tp + fp + fn) > 0 else 1.0
+    return round(0.4 * shacl_ok + 0.6 * f1, 4)
+
+
+def ir_metric(example: Any, prediction: Any, trace: Any = None) -> float:
+    """DSPy metric scoring a ``PolicyIR`` prediction against ``example.expected_ir``."""
+    del trace
+    raw = getattr(prediction, "policy_ir", None) or getattr(prediction, "odrl_document", None)
+    nl = getattr(example, "nl_request", "")
+    return score_ir(raw, example.expected_ir, source_text=nl)
+
+
+def build_ir_trainset(cases_path: Path | None = None, *, limit: int = 24) -> list[Any]:
+    """Build DSPy ``Example``s targeting ``PolicyIR`` from ``benchmarks/v1/cases.json``."""
+    dspy = _require_dspy()
+    from odrl_agent.ir import wire_schema
+
+    path = cases_path or (Path(__file__).resolve().parent.parent / "benchmarks" / "v1" / "cases.json")
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"][:limit]
+    schema_str = json.dumps(wire_schema())
+    return [
+        dspy.Example(
+            nl_request=c["nl"],
+            schema_hint=schema_str,
+            expected_ir=c["gold_ir"],
+        ).with_inputs("nl_request", "schema_hint")
+        for c in cases
+    ]

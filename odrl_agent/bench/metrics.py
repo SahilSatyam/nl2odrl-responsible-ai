@@ -13,6 +13,8 @@ from typing import Any
 
 from odrl_agent.bench.evaluator import agreement, name_key
 from odrl_agent.grounder import normalize_name
+from odrl_agent.ir import PolicyIR
+from odrl_agent.normalise import normalise
 from odrl_agent.reasoning import includes
 
 CATEGORIES = ("entity", "action", "modality", "constraint")
@@ -138,12 +140,112 @@ def _percentile(values: list[float], q: float) -> float | None:
     return round(ordered[min(len(ordered) - 1, int(len(ordered) * q))], 3)
 
 
+def _duty_keys(ir: dict[str, Any] | None) -> set[tuple]:
+    if not ir:
+        return set()
+    keys: set[tuple] = set()
+    for rule in ir.get("rules", []):
+        mod, act, tgt = rule["modality"], rule["action"], name_key(rule.get("target"))
+        for duty in rule.get("duties", []):
+            keys.add((mod, act, tgt, duty["action"], duty.get("role", "precondition")))
+    return keys
+
+
+def _simple_perm_set(ir_dict: dict[str, Any] | None) -> set[tuple] | None:
+    if not ir_dict:
+        return None
+    try:
+        ir_obj = PolicyIR.model_validate(ir_dict)
+    except Exception:
+        return None
+    norm = normalise(ir_obj)
+    out: set[tuple] = set()
+    for rule in norm.rules:
+        if rule.modality != "permission":
+            continue
+        cons = tuple(sorted(_constraint_key(c.model_dump(mode="json")) for c in rule.constraints))
+        refs = tuple(sorted(_constraint_key(c.model_dump(mode="json")) for c in rule.action_refinements))
+        out.add((rule.action, name_key(rule.target), name_key(rule.assignee or norm.assignee), cons, refs))
+    return out
+
+
+def grammar_scores(results: list[dict[str, Any]]) -> dict[str, Any]:
+    scores: list[float] = []
+    errors: list[float] = []
+    e_vals: list[float] = []
+    for res in results:
+        block = res.get("eval", {}).get("grammar")
+        if not block:
+            scores.append(0.0)
+            errors.append(0.0)
+            e_vals.append(100.0)
+            continue
+        scores.append(float(block.get("score_pct", 0.0)))
+        errors.append(float(block.get("n_errors", 0)))
+        e_vals.append(float(block.get("e_grammar_pct", 100.0 - scores[-1])))
+    if not scores:
+        return {
+            "score_grammar_pct": None,
+            "e_grammar_pct": None,
+            "grammar_n_errors_mean": None,
+        }
+    return {
+        "score_grammar_pct": round(sum(scores) / len(scores), 2),
+        "e_grammar_pct": round(sum(e_vals) / len(e_vals), 2),
+        "grammar_n_errors_mean": round(sum(errors) / len(errors), 2),
+    }
+
+
+def semantic_scores(results: list[dict[str, Any]]) -> dict[str, Any]:
+    det_scores: list[float] = []
+    f1_vals: list[float] = []
+    jury_scores: list[float] = []
+    jury_agree: list[float] = []
+    compile_failures = 0
+    for res in results:
+        draft = res.get("draft") or {}
+        if draft.get("status") == "failed" or draft.get("odrl") is None:
+            compile_failures += 1
+        block = res.get("eval", {}).get("semantic")
+        if not block:
+            det_scores.append(0.0)
+            continue
+        det_scores.append(float(block.get("score_det_pct", 0.0)))
+        f1 = block.get("fidelity_f1")
+        if isinstance(f1, (int, float)):
+            f1_vals.append(float(f1))
+        j = block.get("score_jury_pct")
+        if isinstance(j, (int, float)):
+            jury_scores.append(float(j))
+        agree = block.get("jury_agreement_pct")
+        if isinstance(agree, (int, float)):
+            jury_agree.append(float(agree))
+    out: dict[str, Any] = {
+        "score_semantic_det_pct": round(sum(det_scores) / len(det_scores), 2) if det_scores else None,
+        "fidelity_f1_mean": round(sum(f1_vals) / len(f1_vals), 4) if f1_vals else None,
+        "compile_failure_count": compile_failures,
+        "score_semantic_jury_pct": (
+            round(sum(jury_scores) / len(jury_scores), 2) if jury_scores else None
+        ),
+        "jury_agreement_pct_mean": (
+            round(sum(jury_agree) / len(jury_agree), 2) if jury_agree else None
+        ),
+    }
+    return out
+
+
 def compute(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """All Phase 4.2 metrics over ``results``. ``None`` means not applicable."""
+    """All Phase 4.2 + Phase 2.4 metrics over ``results``. ``None`` means not applicable."""
     m: dict[str, Any] = {"cases": len(results)}
     m.update(checkpoint_scores(results))
+    m.update(grammar_scores(results))
+    m.update(semantic_scores(results))
 
-    with_rules = [r for r in results if (r["draft"].get("ir") or {}).get("rules")]
+    with_rules = [
+        r for r in results
+        if (r["draft"].get("ir") or {}).get("rules")
+        and (r["draft"].get("odrl") is not None or r["draft"].get("status") == "failed")
+    ]
     m["shacl_pass_rate"] = _ratio(
         sum(1 for r in with_rules if r["draft"].get("valid")), len(with_rules))
     m["valid_term_rate"] = _ratio(
@@ -164,11 +266,43 @@ def compute(results: list[dict[str, Any]]) -> dict[str, Any]:
 
     agree = reqs = 0
     for r in results:
-        if r["case"]["expect"].get("conflict") or not r["case"]["gold_ir"]["rules"]:
+        gold_ir = r["case"]["gold_ir"]
+        if (
+            r["case"]["expect"].get("conflict")
+            or not gold_ir["rules"]
+            or gold_ir.get("policy_type") == "Offer"
+        ):
             continue
-        a, b = agreement(r["case"]["gold_ir"], r["draft"].get("ir"))
+        a, b = agreement(gold_ir, r["draft"].get("ir"))
         agree, reqs = agree + a, reqs + b
     m["behavioral_agreement"] = _ratio(agree, reqs)
+
+    gold_duties = pred_duties = 0
+    for r in results:
+        gd = _duty_keys(r["case"]["gold_ir"])
+        if not gd:
+            continue
+        pd = _duty_keys(r["draft"].get("ir"))
+        gold_duties += len(gd)
+        pred_duties += len(gd & pd)
+    m["duty_recorded"] = _ratio(pred_duties, gold_duties)
+
+    nf_ok = nf_total = 0
+    for r in results:
+        gold_ir = r["case"]["gold_ir"]
+        if (
+            r["case"]["expect"].get("conflict")
+            or not gold_ir["rules"]
+            or gold_ir.get("policy_type") == "Offer"
+        ):
+            continue
+        g_set = _simple_perm_set(gold_ir)
+        p_set = _simple_perm_set(r["draft"].get("ir"))
+        if g_set is not None:
+            nf_total += 1
+            if p_set == g_set:
+                nf_ok += 1
+    m["normal_form_equivalence"] = _ratio(nf_ok, nf_total)
 
     conflicts = [r for r in results if r["case"]["expect"].get("conflict")]
     m["conflict_escape_rate"] = _ratio(
