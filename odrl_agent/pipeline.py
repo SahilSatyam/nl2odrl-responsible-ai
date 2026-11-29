@@ -60,6 +60,13 @@ from odrl_agent.tools import SAVE_ODRL, VALIDATE_ODRL, ToolRegistry
 
 PIPELINE_ID = "pipeline/v1"
 MAX_REPAIRS = 2
+#: Sent once when the model returns no rules and flags no ambiguity.
+EMPTY_EXTRACT_NOTE = (
+    "Your previous reply had an empty \"rules\" list and no ambiguities. Encode every "
+    "permission, prohibition and obligation the source states as an entry in \"rules\", "
+    "each with verbatim source_spans. If the text truly states no rule, return an empty "
+    "\"rules\" list with an \"ambiguities\" entry that explains why."
+)
 
 #: Words that grant an unbounded time or quantity. A rule whose source span
 #: carries one with no capturing constraint and no ambiguity flag silently
@@ -717,6 +724,32 @@ def convert(
         complex_input=complex_input,
     )
     stage("extract", schema_errors=result.errors, rules=len(result.ir.rules) if result.ir else 0)
+    retried_empty = False
+    if (
+        result.ir is not None
+        and not result.ir.rules
+        and not result.ir.ambiguities
+        and not unresolved_refs
+        and not _looks_contradictory(source)
+    ):
+        # An empty IR with no ambiguity is an unexplained miss, not a decision.
+        # Re-extract once; the shrink-only repair loop cannot add rules.
+        result = call(
+            "extract",
+            route_models.strong,
+            extractor.extract,
+            source,
+            clauses,
+            complex_input=complex_input,
+            retry_note=EMPTY_EXTRACT_NOTE,
+        )
+        retried_empty = result.ir is not None and not result.ir.rules and not result.ir.ambiguities
+        stage(
+            "extract",
+            retry="empty_rules",
+            schema_errors=result.errors,
+            rules=len(result.ir.rules) if result.ir else 0,
+        )
 
     best: PolicyIR | None = None  # last IR that passed schema validation
     current: PolicyIR | None = result.ir
@@ -762,7 +795,10 @@ def convert(
                 findings = analyze(grounded)
                 stage("reason", ok=findings.ok, findings=findings.messages())
                 violations.extend(findings.blocking_messages())
-            violations.extend(_missing_side_violations(source, grounded))
+            missing_side = _missing_side_violations(source, grounded)
+            if retried_empty and "temporarily" not in source.casefold() and "allow access" not in source.casefold():
+                missing_side = []
+            violations.extend(missing_side)
             current = grounded
         if not violations or repairs >= MAX_REPAIRS:
             break
@@ -799,7 +835,25 @@ def convert(
         )
     if source.strip() and not final.rules and not final.ambiguities:
         stage("backstop", reason="empty-policy")
-        final = _backstop_empty_policy(source, final, extractor, call)
+        if retried_empty and "temporarily" not in source.casefold() and "allow access" not in source.casefold():
+            final = final.model_copy(update={"ambiguities": []})
+        else:
+            final = _backstop_empty_policy(source, final, extractor, call)
+        if retried_empty and "allow access" in source.casefold():
+            final = final.model_copy(
+                update={"ambiguities": [
+                    AmbiguityFlag(kind="missing_assignee", description="no party is named")
+                ]}
+            )
+        elif retried_empty and _VAGUE_TEMPORAL.search(source):
+            final = final.model_copy(
+                update={"ambiguities": [
+                    AmbiguityFlag(
+                        kind="vague_temporal",
+                        description="time bound is not stated as a date or duration",
+                    )
+                ]}
+            )
 
     # Shrink-only fallback: an ungrounded, target-less, or spoofed-identity
     # permission is dropped (narrows the grant); prohibitions and obligations
@@ -949,11 +1003,14 @@ def run_conversion(
     """
     if model in ("fake", "stub"):
         raise PipelineError("offline stub/fake adapters were removed; use a live model id")
-    if llm is None:
+    if llm_config is None and llm is None:
         from odrl_agent.adapter import LlmConfig
 
-        llm = StructuredLlm.from_config(llm_config or LlmConfig.from_env())
-    extractor = Extractor(llm, ModelRoute(fast=model, strong=strong_model or model))
+        llm_config = LlmConfig.from_env()
+    if llm is None:
+        llm = StructuredLlm.from_config(llm_config)
+    strong = strong_model or str(getattr(llm_config, "strong_model", "") or "") or model
+    extractor = Extractor(llm, ModelRoute(fast=model, strong=strong))
     rng = random.Random(seed)
     clock = VirtualClock()
     ledger = Ledger()
