@@ -101,6 +101,14 @@ def test_oracle_run_passes_all_gates(offline) -> None:
     rows = gates.evaluate(m, live=False)
     assert not gates.failed(rows), gates.failed(rows)
     assert m["cases"] == 240 and m["errors"] == 0
+    for key in (
+        "score_grammar_pct",
+        "e_grammar_pct",
+        "score_semantic_det_pct",
+        "compile_failure_count",
+    ):
+        assert key in m and m[key] is not None
+    assert m["score_semantic_jury_pct"] is None
 
 
 def test_oracle_conflict_and_unsat_cases_are_never_auto_published(offline) -> None:
