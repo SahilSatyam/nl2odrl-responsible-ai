@@ -16,6 +16,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from odrl_agent.odrl import shacl_constraint_budget
+
 BENCHMARK_VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parents[2]
 BENCH_DIR = ROOT / "benchmarks" / "v1"
@@ -349,6 +351,7 @@ def build_manifest(cases: list[dict[str, Any]]) -> dict[str, Any]:
         "tiers": tiers,
         "split_rule": "sha256(group) % 10 < 3 -> dev else test; a group never spans splits",
         "groups": dict(sorted(groups.items())),
+        "shacl_constraint_budget": shacl_constraint_budget(),
     }
 
 
