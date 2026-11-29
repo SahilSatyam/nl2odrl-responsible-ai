@@ -657,5 +657,6 @@
    "tier": 5,
    "cases": 4
   }
- }
+ },
+ "shacl_constraint_budget": 65
 }

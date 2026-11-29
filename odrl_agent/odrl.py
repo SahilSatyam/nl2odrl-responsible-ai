@@ -162,26 +162,63 @@ def jsonld_to_graph(doc: dict[str, Any]) -> rdflib.Graph:
     return graph
 
 
-def validate_odrl(doc: Any) -> tuple[bool, list[str]]:
-    """Validate ``doc`` against the full ODRL 2.2 core shapes.
+_SHACL_COMPONENT_PROPS = frozenset(
+    {
+        _SH.minCount,
+        _SH.maxCount,
+        _SH.datatype,
+        _SH["in"],
+        _SH["class"],
+        _SH.node,
+        _SH.nodeKind,
+        _SH.pattern,
+        _SH.hasValue,
+        _SH.minLength,
+        _SH.maxLength,
+        _SH.minInclusive,
+        _SH.maxInclusive,
+        _SH.qualifiedMinCount,
+        _SH.qualifiedMaxCount,
+    }
+)
 
-    Returns ``(valid, errors)`` with deterministic, sorted messages. Covers
-    permissions, prohibitions, obligations, duties, constraints, logical
-    constraints, refinements and vocabulary membership. Never raises.
-    """
+
+def shacl_constraint_budget(shapes: rdflib.Graph | None = None) -> int:
+    """Count leaf SHACL constraint components in the bundled ODRL shape graph."""
+    g = shapes if shapes is not None else _FULL_SHAPES
+    count = sum(1 for _s, prop, _o in g if prop in _SHACL_COMPONENT_PROPS)
+    return max(count, 1)
+
+
+def _shacl_messages_from_report(results: rdflib.Graph) -> tuple[bool, list[str], int]:
+    violations = 0
+    messages: set[str] = set()
+    for result in results.subjects(rdflib.RDF.type, _SH.ValidationResult):
+        sev = results.value(result, _SH.resultSeverity)
+        if sev == _SH.Violation:
+            violations += 1
+        message = str(results.value(result, _SH.resultMessage) or "")
+        path = results.value(result, _SH.resultPath)
+        where = f" [{str(path).rsplit('/', 1)[-1]}]" if isinstance(path, rdflib.URIRef) else ""
+        messages.add(f"{message}{where}" if message else f"SHACL violation{where}")
+    return violations == 0, sorted(messages), violations
+
+
+def validate_odrl_shacl(doc: Any) -> tuple[bool, list[str], int]:
+    """Like :func:`validate_odrl` but also returns the violation count for bench scoring."""
     if not isinstance(doc, dict):
-        return False, ["odrl document must be an object"]
+        return False, ["odrl document must be an object"], 1
     if not _has_core_context(doc.get("@context")):
-        return False, [f"@context must be {ODRL_CONTEXT!r}"]
+        return False, [f"@context must be {ODRL_CONTEXT!r}"], 1
     try:
         graph = jsonld_to_graph(doc)
     except Exception as exc:  # malformed JSON-LD is a validation failure
-        return False, [f"JSON-LD parse failed: {type(exc).__name__}: {exc}"]
+        return False, [f"JSON-LD parse failed: {type(exc).__name__}: {exc}"], 1
     policies = [
         s for t in VALID_TYPES for s in graph.subjects(_RDF_TYPE, rdflib.URIRef(_ODRL_NS + t))
     ]
     if not policies:
-        return False, [f"type must be one of {sorted(VALID_TYPES)}"]
+        return False, [f"type must be one of {sorted(VALID_TYPES)}"], 1
     has_profile = any(graph.value(p, _ODRL.profile) is not None for p in policies)
     shapes = _PROFILE_SHAPES if has_profile else _FULL_SHAPES
     conforms, results, _ = shacl_validate(
@@ -192,11 +229,17 @@ def validate_odrl(doc: Any) -> tuple[bool, list[str]]:
         allow_warnings=False,
     )
     if conforms:
-        return True, []
-    messages: set[str] = set()
-    for result in results.subjects(rdflib.RDF.type, _SH.ValidationResult):
-        message = str(results.value(result, _SH.resultMessage) or "")
-        path = results.value(result, _SH.resultPath)
-        where = f" [{str(path).rsplit('/', 1)[-1]}]" if isinstance(path, rdflib.URIRef) else ""
-        messages.add(f"{message}{where}" if message else f"SHACL violation{where}")
-    return False, sorted(messages)
+        return True, [], 0
+    ok, messages, n_err = _shacl_messages_from_report(results)
+    return ok, messages, n_err
+
+
+def validate_odrl(doc: Any) -> tuple[bool, list[str]]:
+    """Validate ``doc`` against the full ODRL 2.2 core shapes.
+
+    Returns ``(valid, errors)`` with deterministic, sorted messages. Covers
+    permissions, prohibitions, obligations, duties, constraints, logical
+    constraints, refinements and vocabulary membership. Never raises.
+    """
+    valid, errors, _ = validate_odrl_shacl(doc)
+    return valid, errors
