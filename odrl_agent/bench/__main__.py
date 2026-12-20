@@ -11,6 +11,10 @@ from odrl_agent.bench import generate, grammar, oracle, pins, runner
 
 
 def _print_gates(rep: dict) -> None:
+    drift = rep.get("baseline_pin_drift")
+    if drift:
+        parts = ", ".join(f"{k}: {old} -> {new}" for k, (old, new) in drift.items())
+        print(f"WARN baseline pin drift: {parts}")
     for row in rep["gates"]:
         if not row.get("enforced", True):
             mark = "info" if row["passed"] else "MISS"  # reported, not blocking
@@ -83,6 +87,13 @@ def main(argv: list[str] | None = None) -> int:
         for key, (old, new) in moved.items():
             print(f"pin moved: {key}: {old} -> {new}")
         return 1 if moved else 0
+
+    if args.mutant and args.mode != "offline":
+        print("--mutant is only valid with --mode offline", file=sys.stderr)
+        return 2
+    if args.freeze and args.mode != "live":
+        print("--freeze is only valid with --mode live", file=sys.stderr)
+        return 2
 
     cases = runner.load_cases()
     if args.split:
