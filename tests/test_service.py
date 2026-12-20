@@ -103,6 +103,8 @@ def test_request_id_reuse_and_mint() -> None:
 def test_route_template_bounds_label_cardinality() -> None:
     assert route_template("/api/runs/abc-1") == "/api/runs/{key}"
     assert route_template("/api/runs/abc-1/events") == "/api/runs/{key}/events"
+    assert route_template("/api/runs/abc-1/publish") == "/api/runs/{key}/publish"
+    assert route_template("/api/runs/abc-1/other") == "/api/runs/abc-1/other"
     assert route_template("/index.html") == "/static"
 
 
