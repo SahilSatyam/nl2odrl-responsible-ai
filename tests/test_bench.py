@@ -392,3 +392,68 @@ def test_cli_live_without_credentials_exits_2(monkeypatch) -> None:
     for var in ("LLAMA_API_KEY", "LLAMA_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
     assert main(["run", "--mode", "live", "--limit", "1"]) == 2
+
+
+def test_cli_rejects_mutant_in_live_mode(capsys) -> None:
+    from odrl_agent.bench.__main__ import main
+
+    assert main(["run", "--mode", "live", "--mutant", "overpermit"]) == 2
+    err = capsys.readouterr().err
+    assert "--mutant" in err and "offline" in err
+
+
+def test_cli_rejects_freeze_in_offline_mode(tmp_path, capsys) -> None:
+    from odrl_agent.bench.__main__ import main
+
+    target = tmp_path / "frozen.json"
+    assert main(["run", "--mode", "offline", "--freeze", str(target)]) == 2
+    err = capsys.readouterr().err
+    assert "--freeze" in err and "live" in err
+    assert not target.exists()
+
+
+def test_report_rejects_mismatched_baseline_cases_sha(offline) -> None:
+    results, m = offline
+    base = {"cases_sha": "0000000000000000", "pins": pins.current(), "metrics": dict(m)}
+    with pytest.raises(ValueError, match="cases_sha"):
+        runner.report(results, mode="offline", model="oracle", baseline=base, enforce="regression")
+
+
+def test_report_rejects_mismatched_baseline_ir_version(offline) -> None:
+    results, m = offline
+    good = runner.report(results, mode="offline", model="oracle")
+    assert "baseline_pin_drift" not in good
+    bad_pins = dict(pins.current(), ir_version="9.9")
+    base = {"cases_sha": good["cases_sha"], "pins": bad_pins, "metrics": dict(m)}
+    with pytest.raises(ValueError, match="ir_version"):
+        runner.report(results, mode="offline", model="oracle", baseline=base, enforce="regression")
+
+
+def test_report_surfaces_baseline_pin_drift(offline, capsys) -> None:
+    from odrl_agent.bench.__main__ import _print_gates
+
+    results, m = offline
+    good = runner.report(results, mode="offline", model="oracle")
+    current = pins.current()
+
+    same = {"cases_sha": good["cases_sha"], "pins": dict(current), "metrics": dict(m)}
+    clean = runner.report(results, mode="offline", model="oracle", baseline=same,
+                          enforce="regression")
+    assert clean["baseline_pin_drift"] == {}
+    _print_gates(clean)
+    assert "WARN baseline pin drift" not in capsys.readouterr().out
+
+    drifted_pins = dict(current, extractor_prompt_pack_sha="deadbeefdeadbeef")
+    drifted = {"cases_sha": good["cases_sha"], "pins": drifted_pins, "metrics": dict(m)}
+    rep = runner.report(results, mode="offline", model="oracle", baseline=drifted,
+                        enforce="regression")
+    assert rep["passed"]
+    assert rep["baseline_pin_drift"] == {
+        "extractor_prompt_pack_sha": ["deadbeefdeadbeef", current["extractor_prompt_pack_sha"]]
+    }
+    _print_gates(rep)
+    out = capsys.readouterr().out
+    assert "WARN baseline pin drift" in out
+    assert "extractor_prompt_pack_sha" in out
+    assert "deadbeefdeadbeef" in out
+    assert current["extractor_prompt_pack_sha"] in out

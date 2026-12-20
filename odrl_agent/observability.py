@@ -18,7 +18,7 @@ from typing import Any
 LOGGER_NAME = "nl2odrl.http"
 REQUEST_ID_HEADER = "X-Request-ID"
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
-_RUN_PATH = re.compile(r"^/api/runs/[^/]+(/events)?$")
+_RUN_PATH = re.compile(r"^/api/runs/[^/]+(?P<subpath>/events|/publish)?$")
 
 log = logging.getLogger(LOGGER_NAME)
 
@@ -38,8 +38,8 @@ def request_id(incoming: str | None) -> str:
 
 def route_template(path: str) -> str:
     """Collapse per-run paths so metric labels stay low-cardinality."""
-    if _RUN_PATH.match(path):
-        return "/api/runs/{key}/events" if path.endswith("/events") else "/api/runs/{key}"
+    if match := _RUN_PATH.match(path):
+        return f"/api/runs/{{key}}{match.group('subpath') or ''}"
     if path.startswith("/api/"):
         return path
     return "/static"

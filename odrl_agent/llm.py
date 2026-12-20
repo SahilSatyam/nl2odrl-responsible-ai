@@ -24,7 +24,11 @@ DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_BACKOFF_S = 0.5
 MAX_BACKOFF_S = 8.0
 DEFAULT_TIMEOUT_S = 60.0
-DEFAULT_MAX_TOKENS = 8000
+#: Default completion-token cap per model call. Reasoning models think
+#: before answering, so the cap bounds runaway output, not typical spend.
+#: 16000: Baseline v1 truncated two complex drafts at 8000 (valid_term_rate
+#: 0.9917); the extra headroom costs nothing on typical short replies.
+DEFAULT_MAX_TOKENS = 16000
 
 
 class LlmError(RuntimeError):

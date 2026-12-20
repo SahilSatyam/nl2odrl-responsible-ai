@@ -141,6 +141,29 @@ def report(results: list[dict[str, Any]], *, mode: str, model: str,
     if enforce == "regression" and baseline is None:
         raise ValueError("enforce='regression' needs a baseline to compare against")
     live = mode == "live"
+    manifest = json.loads((generate.BENCH_DIR / "manifest.json").read_text("utf-8"))
+    current_pins = pins.current()
+    baseline_pin_drift: dict[str, list[Any]] | None = None
+    if baseline is not None:
+        if "cases_sha" in baseline and baseline["cases_sha"] != manifest["cases_sha"]:
+            raise ValueError(
+                f"baseline cases_sha {baseline['cases_sha']!r} does not match "
+                f"manifest cases_sha {manifest['cases_sha']!r}"
+            )
+        base_pins = baseline.get("pins")
+        if isinstance(base_pins, dict):
+            if "ir_version" in base_pins and base_pins["ir_version"] != current_pins["ir_version"]:
+                raise ValueError(
+                    f"baseline ir_version {base_pins['ir_version']!r} does not match "
+                    f"current ir_version {current_pins['ir_version']!r}"
+                )
+            baseline_pin_drift = {
+                k: [base_pins.get(k), current_pins.get(k)]
+                for k in dict.fromkeys((*base_pins, *current_pins))
+                if base_pins.get(k) != current_pins.get(k)
+            }
+        else:
+            baseline_pin_drift = {}
     overall = metrics.compute(results)
     rows = gates.evaluate(overall, live=live)
     for row in rows:
@@ -150,14 +173,13 @@ def report(results: list[dict[str, Any]], *, mode: str, model: str,
         for row in regress:
             row["enforced"] = True
         rows += regress
-    manifest = json.loads((generate.BENCH_DIR / "manifest.json").read_text("utf-8"))
-    return {
+    rep: dict[str, Any] = {
         "benchmark_version": manifest["version"],
         "cases_sha": manifest["cases_sha"],
         "mode": mode,
         "model": model,
         "commit_sha": _git_sha(),
-        "pins": pins.current(),
+        "pins": current_pins,
         "metrics": overall,
         "tiers": metrics.by_tier(results),
         "gates": rows,
@@ -172,3 +194,6 @@ def report(results: list[dict[str, Any]], *, mode: str, model: str,
             if metrics.false_permissions(r) or r["error"] or r["draft"]["status"] == "failed"
         ],
     }
+    if baseline_pin_drift is not None:
+        rep["baseline_pin_drift"] = baseline_pin_drift
+    return rep

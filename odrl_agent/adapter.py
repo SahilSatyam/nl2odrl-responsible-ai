@@ -17,7 +17,7 @@ from typing import Any
 import yaml
 
 from odrl_agent.extractor import DEFAULT_MODEL
-from odrl_agent.llm import LlmError
+from odrl_agent.llm import DEFAULT_MAX_TOKENS, LlmError
 
 __all__ = [
     "DEFAULT_MODEL",
@@ -44,11 +44,7 @@ LLAMA_MAX_TOKENS_ENV = "LLAMA_MAX_TOKENS"
 LLAMA_MODEL_ENV = "LLAMA_MODEL"
 LLAMA_STRONG_MODEL_ENV = "LLAMA_STRONG_MODEL"
 LIVE_HTTP_TIMEOUT_S = 60
-#: Default completion-token cap per model call. Reasoning models think
-#: before answering, so the cap bounds runaway output, not typical spend.
-#: 16000: Baseline v1 truncated two complex drafts at 8000 (valid_term_rate
-#: 0.9917); the extra headroom costs nothing on typical short replies.
-DEFAULT_MAX_COMPLETION_TOKENS = 16000
+DEFAULT_MAX_COMPLETION_TOKENS = DEFAULT_MAX_TOKENS
 
 #: Raised for model transport/protocol failures (``E_MODEL_API``, exit 5).
 ModelNotConfiguredError = LlmError
@@ -68,8 +64,8 @@ def max_completion_tokens() -> int:
     try:
         value = int(os.environ.get(LLAMA_MAX_TOKENS_ENV, "").strip() or 0)
     except ValueError:
-        return DEFAULT_MAX_COMPLETION_TOKENS
-    return value if value > 0 else DEFAULT_MAX_COMPLETION_TOKENS
+        return DEFAULT_MAX_TOKENS
+    return value if value > 0 else DEFAULT_MAX_TOKENS
 
 
 def model_from_env() -> str:
