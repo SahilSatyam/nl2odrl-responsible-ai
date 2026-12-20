@@ -1,0 +1,8 @@
+- `ref=[1]` — `disputed` — `odrl_agent/pipeline.py:57 (MAX_REPAIRS) @ e5b1bff`, `odrl_agent/pipeline.py:585-792 (convert) @ e5b1bff`
+  - Confirmed `MAX_REPAIRS = 2`, loop bound, and calls to `grounder.ground`, `compile_ir`, `validate_odrl`, `analyze`. Exception: when a violation starts with `"the text grants access"`, `grant_side_authorized` (lines 685-687) filters out `"repair adds permission"` widening reasons (lines 649-656).
+- `ref=[2]` — `verified` — `odrl_agent/pipeline.py:894-895 (run_conversion) @ e5b1bff`, `odrl_agent/pipeline.py:921-932 (run_conversion) @ e5b1bff`
+  - Confirmed `_publish` runs only under `if doc is not None and draft.auto_publish:` and `strict_validate` only under `if state_path is not None:`.
+- `ref=[3]` — `disputed` — `odrl_agent/llm.py:22 (TRANSIENT_STATUS) @ e5b1bff`, `odrl_agent/llm.py:23 (DEFAULT_MAX_ATTEMPTS) @ e5b1bff`, `odrl_agent/llm.py:110-182 (StructuredLlm.complete_json) @ e5b1bff`
+  - `DEFAULT_MAX_ATTEMPTS = 4` caps **total attempts** at 4 (1 initial call plus up to **3 retries**, not 4 retries), and retries also apply to `httpx.TransportError`. `complete_json` spans lines 110-182.
+- `ref=[4]` — `verified` — `odrl_agent/netguard.py:18-19 (_blocked) @ e5b1bff`, `odrl_agent/netguard.py:22-58 (validate_base_url) @ e5b1bff`, `odrl_agent/web.py:849 (apply_model_settings) @ e5b1bff`
+  - Confirmed loopback and unresolvable hostnames pass; only production caller is `odrl_agent/web.py:849 (apply_model_settings)`.

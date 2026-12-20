@@ -1,0 +1,8 @@
+- `ref=[5]` — `verified` — `odrl_agent/odrl.py:41-50 (_repo_file) @ e5b1bff`, `odrl_agent/odrl.py:99-111 (_load_context) @ e5b1bff`
+  - All 3 `odrl-2.2*` files loaded at import time; none of the 5 `schemas/*.json` files referenced in `odrl_agent/`.
+- `ref=[6]` — `verified` — `odrl_agent/web.py:74-77 (DEFAULT_WORKERS) @ e5b1bff`, `odrl_agent/web.py:499-754 (RunRegistry) @ e5b1bff`, `odrl_agent/app.py:150-166 (convert) @ e5b1bff`
+  - Defaults `4/16/900/256`, FIFO `deque`, `BusyError` -> HTTP 429 + `Retry-After` confirmed.
+- `ref=[7]` — `verified` — `benchmarks/v1/pins.json:1-7 (extractor_prompt_pack_sha) @ e5b1bff`, `benchmarks/v1/baseline_v1.json:7-13 (extractor_prompt_pack_sha) @ e5b1bff`, `benchmarks/v1/baseline_v1.json:90-182 (gates) @ e5b1bff`
+  - `pins.json` `"00f813636afe9d94"` vs `baseline_v1.json:9` `"e250987b0efac22d"`; 10 of 15 gates failed, 5 passed.
+- `ref=[8]` — `verified` — `ui-react/vite.config.ts:5-10 (defineConfig) @ e5b1bff`, `.gitignore:20 (ui/assets) @ e5b1bff`, `odrl_agent/cli.py:318-336 (cmd_serve) @ e5b1bff`, `odrl_agent/web.py:87-93 (find_repo_root) @ e5b1bff`
+  - Confirmed `outDir: '../ui'`, `/ui/assets/` ignored, `cmd_serve` checks `ui/index.html`.

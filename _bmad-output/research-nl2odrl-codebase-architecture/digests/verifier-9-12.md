@@ -1,0 +1,8 @@
+- `ref=[9]` — `verified` — `ui-react/src/api.ts:51-109 (json, api, followRun) @ e5b1bff`
+  - Minor line-range adjustment: `followRun` closes on line 109 (not 108). `json` (51-64) uses `fetch` with `Accept: application/json`; `api` (67-80) calls relative `/api/*` paths; `followRun` (86-109) opens `EventSource` and falls back to `poll`. No client-sent `X-Request-ID`.
+- `ref=[10]` — `verified` — `tests/conftest.py:9-21 (_odrl_verifiers, _trusted_issuer) @ e5b1bff, .github/workflows/ci.yml:8-61 (converter, studio, image) @ e5b1bff`
+  - Both autouse fixtures confirmed; no `ruff`/`lint` step in `.github/`.
+- `ref=[11]` — `verified` — `a39253a "fix(extractor): non-recursive wire schema for api.meta.ai; freeze Baseline v1"` (merged via PR #11, `e3fc6dc`)
+  - Confirmed `wire_schema`, `_unroll`, `WIRE_LOGICAL_DEPTH = 1`, `schema_depth`, `wire_schema_sha` (`"779024d189de4d51"`). Note: commit message states `api.meta.ai` rejects recursive schemas **and** schemas nested over 10 levels (HTTP 400).
+- `ref=[12]` — `verified` — `ea336c7 "ci(bench): block PR live runs on regressions only; keep absolute gates for nightly"` (merged via PR #11, `e3fc6dc`)
+  - Confirmed `--enforce regression` on `pull_request` vs default `"all"` for nightly/manual runs.
