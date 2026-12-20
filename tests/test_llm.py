@@ -16,6 +16,7 @@ from odrl_agent.adapter import (
     max_completion_tokens,
 )
 from odrl_agent.llm import (
+    DEFAULT_MAX_TOKENS,
     LlmError,
     LlmNotConfiguredError,
     StructuredLlm,
@@ -154,6 +155,32 @@ def test_from_config_maps_llm_config() -> None:
         "https://m.test/v1", "k", 5.0, 99)
 
 
+def test_default_max_tokens_unified_and_overridable() -> None:
+    assert DEFAULT_MAX_TOKENS == 16000
+    assert DEFAULT_MAX_COMPLETION_TOKENS is DEFAULT_MAX_TOKENS
+
+    seen_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    default_llm = StructuredLlm("https://m.test/v1", "k", transport=httpx.MockTransport(handler))
+    assert default_llm.max_tokens == 16000
+    _call(default_llm)
+
+    explicit_llm = StructuredLlm(
+        "https://m.test/v1", "k", max_tokens=2048, transport=httpx.MockTransport(handler)
+    )
+    _call(explicit_llm)
+
+    zero_cfg_llm = StructuredLlm.from_config(
+        LlmConfig(base_url="https://m.test/v1", api_key="k", max_tokens=0)
+    )
+    assert zero_cfg_llm.max_tokens == 16000
+    assert [body["max_tokens"] for body in seen_bodies] == [16000, 2048]
+
+
 def test_env_defaults_and_overrides(monkeypatch) -> None:
     monkeypatch.delenv("LLAMA_TIMEOUT_S", raising=False)
     assert live_timeout_s() == LIVE_HTTP_TIMEOUT_S
@@ -161,8 +188,12 @@ def test_env_defaults_and_overrides(monkeypatch) -> None:
     assert live_timeout_s() == 12.5
     monkeypatch.setenv("LLAMA_TIMEOUT_S", "nope")
     assert live_timeout_s() == LIVE_HTTP_TIMEOUT_S
+    monkeypatch.delenv("LLAMA_MAX_TOKENS", raising=False)
+    assert max_completion_tokens() == 16000
     monkeypatch.setenv("LLAMA_MAX_TOKENS", "123")
     assert max_completion_tokens() == 123
     monkeypatch.setenv("LLAMA_MAX_TOKENS", "-4")
-    assert max_completion_tokens() == DEFAULT_MAX_COMPLETION_TOKENS
+    assert max_completion_tokens() == DEFAULT_MAX_TOKENS
+    monkeypatch.setenv("LLAMA_MAX_TOKENS", "nope")
+    assert max_completion_tokens() == DEFAULT_MAX_TOKENS
     assert json.loads(json.dumps(USAGE)) == USAGE
