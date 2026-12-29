@@ -1,13 +1,15 @@
 name: bench-live
 
-# Live-model benchmark gate. Runs nightly and on any change that can move the
-# numbers (extractor prompts, model routing, LLM client, IR schema, pins).
-# Pull requests are blocked only by regressions against the frozen
-# deepseek-flash baseline (false-permission rate +0.5pp, checkpoint-F1 drop); the nightly/manual run
-# enforces every absolute target from the plan.
+# Live-model benchmark gate. Runs every 15 days at 00:00 IST and on any change
+# that can move the numbers (extractor prompts, model routing, LLM client, IR
+# schema, pins). Pull requests are blocked only by regressions against the frozen
+# deepseek-flash baseline (false-permission rate +0.5pp, checkpoint-F1 drop);
+# the scheduled/manual run enforces every absolute target from the plan.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    # 18:30 UTC is 00:00 IST. Cron cannot say "every 15 days", so this fires
+    # daily and the `due` job lets only every 15th day through.
+    - cron: "30 18 * * *"
   workflow_dispatch:
   pull_request:
     paths:
@@ -26,7 +28,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  due:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        run: |
+          # Day 0 is 00:00 IST on 2026-12-29. Counting whole days stays correct
+          # when GitHub starts a scheduled run up to 24 hours late.
+          days=$(( ($(date -u +%s) - $(date -u -d "2026-12-28 18:30" +%s)) / 86400 ))
+          if [ "${{ github.event_name }}" != "schedule" ] || [ $(( days % 15 )) -eq 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   benchmark:
+    needs: due
+    if: needs.due.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -56,7 +76,7 @@ jobs:
             args="$args --baseline benchmarks/v1/baseline_deepseek_flash.json"
           fi
           # Per PR: block only on regressions against the baseline (plan 4.3). The
-          # absolute section 4.2 targets are listed as info. Nightly/manual runs
+          # absolute section 4.2 targets are listed as info. Scheduled/manual runs
           # enforce all of them and stay red until the model and pipeline meet them.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             args="$args --enforce regression"

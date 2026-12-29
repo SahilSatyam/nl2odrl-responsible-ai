@@ -37,7 +37,7 @@ Converts natural-language access rules into W3C ODRL 2.2 JSON-LD/RDF on top of `
 - `odrl_agent/pipeline.py:convert`, `grounder.py:Grounder.ground`, `compiler.py:compile_ir`, `odrl.py:validate_odrl`, `reasoning.py:analyze`, and `pipeline.py:widening` are shared by both live conversion and `odrl_agent/publish.py:decide` — changes affect both auto-publish and human-review edits.
 - Use `tests/scripted_llm.py` for offline test mocks; do not import `tests/` from `odrl_agent/` (production chaos uses `odrl_agent/chaos.py:mock_llm`).
 - `odrl_agent/strict.py:strict_validate` validates legacy trace envelopes; `odrl_agent/tools.py` `parse_policy` `mode="strict"` selects fixture `expected_odrl` — do not conflate them.
-- Live benchmark PR runs use `--enforce regression` (drift from `benchmarks/v1/baseline_deepseek_flash.json` only); nightly/manual runs omit `--enforce` and enforce every absolute gate.
+- Live benchmark PR runs use `--enforce regression` (drift from `benchmarks/v1/baseline_deepseek_flash.json` only); scheduled (every 15 days, 00:00 IST) and manual runs omit `--enforce` and enforce every absolute gate.
 
 ## Known pitfalls
 

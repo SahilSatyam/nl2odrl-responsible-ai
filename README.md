@@ -180,7 +180,7 @@ python -m odrl_agent.bench pins [--write]      # model id / prompt pack / IR sch
 
 Per PR the offline run checks the harness and the pipeline stages
 (SHACL, grounding, reasoning, publish gate). The `bench-live` workflow
-runs the real model nightly and on changes to prompts, the extractor,
+runs the real model every 15 days (00:00 IST) and on changes to prompts, the extractor,
 the LLM client or the pins, and also blocks a false-permission-rate
 increase above 0.5 points or a checkpoint-F1 drop above 0.01 against
 `baseline_deepseek_flash.json`, which was frozen with `--freeze` from a live run.
