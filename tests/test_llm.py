@@ -38,8 +38,23 @@ def test_request_uses_json_schema_response_format() -> None:
     assert body["response_format"]["type"] == "json_schema"
     assert body["response_format"]["json_schema"]["schema"] == SCHEMA
     assert body["temperature"] == 0 and body["max_tokens"] == llm.max_tokens
+    assert "thinking" not in body
     assert llm.usage.as_dict()["calls"] == 1
     assert llm.usage.total_tokens == USAGE["total_tokens"]
+
+
+def test_deepseek_gets_json_object_with_schema_in_prompt() -> None:
+    requests: list[dict] = []
+    llm = scripted_llm([{"ok": 1}], requests)
+    llm.base_url = "https://api.deepseek.com"
+    assert _call(llm) == {"ok": 1}
+    (body,) = requests
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["thinking"] == {"type": "disabled"}
+    instruction, user = body["messages"]
+    assert instruction["role"] == "system"
+    assert json.dumps(SCHEMA, separators=(",", ":")) in instruction["content"]
+    assert user == {"role": "user", "content": "x"}
 
 
 def test_transient_statuses_back_off_then_succeed() -> None:

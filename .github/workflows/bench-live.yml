@@ -2,8 +2,8 @@ name: bench-live
 
 # Live-model benchmark gate. Runs nightly and on any change that can move the
 # numbers (extractor prompts, model routing, LLM client, IR schema, pins).
-# Pull requests are blocked only by regressions against Baseline v1
-# (false-permission rate +0.5pp, checkpoint-F1 drop); the nightly/manual run
+# Pull requests are blocked only by regressions against the frozen
+# deepseek-flash baseline (false-permission rate +0.5pp, checkpoint-F1 drop); the nightly/manual run
 # enforces every absolute target from the plan.
 on:
   schedule:
@@ -34,6 +34,8 @@ jobs:
       BENCH_JURY: "1"
       LLAMA_API_KEY: ${{ secrets.LLAMA_API_KEY }}
       LLAMA_BASE_URL: ${{ secrets.LLAMA_BASE_URL }}
+      # Repository variable; empty falls back to the built-in default model.
+      LLAMA_MODEL: ${{ vars.LLAMA_MODEL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,10 +52,10 @@ jobs:
       - name: Live benchmark
         run: |
           args="--mode live --workers 4 --out reports/bench-live.json"
-          if [ -f benchmarks/v1/baseline_v1.json ]; then
-            args="$args --baseline benchmarks/v1/baseline_v1.json"
+          if [ -f benchmarks/v1/baseline_deepseek_flash.json ]; then
+            args="$args --baseline benchmarks/v1/baseline_deepseek_flash.json"
           fi
-          # Per PR: block only on regressions against Baseline v1 (plan 4.3). The
+          # Per PR: block only on regressions against the baseline (plan 4.3). The
           # absolute section 4.2 targets are listed as info. Nightly/manual runs
           # enforce all of them and stay red until the model and pipeline meet them.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
