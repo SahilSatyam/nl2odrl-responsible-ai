@@ -13,7 +13,7 @@ Turn plain-English AI and data policies into provably consistent, default-deny r
 [![SHACL](https://img.shields.io/badge/validation-SHACL%20%2B%20Z3-6f42c1.svg)](#grounding-reasoning-and-the-publish-gate)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688.svg)](#service)
 
-[Why this exists](#why-this-exists) · [Use cases](#where-this-fits) · [Quick start](#quick-start) · [Architecture](#architecture) · [Benchmarks](#measured-results-baseline-v1) · [Safety model](#safety-model) · [CLI](#commands)
+[Why this exists](#why-this-exists) · [Use cases](#where-this-fits) · [Quick start](#quick-start) · [Architecture](#architecture) · [Benchmarks](#measured-results) · [Safety model](#safety-model) · [CLI](#commands)
 
 </div>
 
@@ -69,21 +69,24 @@ Rather than prompting a model to write policy syntax and hoping it parses, this 
 | **Verifiable audit trail** | Every run writes a hash-chained trace via `agentcrash-core` (HMAC-signed when `AGENTCRASH_SIGNING_KEY` is set). Verifiers judge the trace, not the agent's own report. |
 | **Measured, gated quality** | 240 stratified cases with gold IRs and a dev/test split by source family. The `bench-live` workflow fails on a false-permission or F1 regression, and a deliberate over-permitting mutant must fail the gates. |
 
-### Measured results (Baseline v1)
+### Measured results
 
-We publish failure rates alongside wins — governance claims without numbers aren't credible. Live run of `muse-spark-1.3` over all 240 cases (`benchmarks/v1/baseline_v1.json`, commit `bef6481`):
+We publish failure rates alongside wins — governance claims without numbers aren't credible. Live run of `deepseek-flash` (thinking off) over all 240 cases (`benchmarks/v1/baseline_deepseek_flash.json`):
 
 | Metric | Value |
 |---|---|
 | SHACL pass rate | 1.00 |
 | Span attribution | 1.00 |
-| Behavioral agreement with gold | 0.98 |
-| Checkpoint F1 (entity / action / modality) | 0.90 (0.93 / 0.91 / 0.91) |
-| False-permission rate | 0.054 |
-| False auto-publish rate | 0.017 |
+| Behavioral agreement with gold | 0.99 |
+| Checkpoint F1 (entity / action / modality) | 0.93 (0.98 / 0.96 / 0.96) |
+| False-permission rate | 0.013 |
+| False auto-publish rate | 0.000 |
+| Ambiguity recall | 1.00 |
 | Median model calls per conversion | 1 |
 
-**Known gaps (same run, not hidden):** constraint F1 is `0.64`, adversarial-tier false-permission rate is `0.17`, conflict escape rate is `0.083`, and ambiguity recall was `0.0`. Unassigned-permission drops, homoglyph drops, deterministic vague-word flags, and a higher `16000` default `max_tokens` cap were added after `bef6481` and have not yet been re-measured in a new frozen live baseline.
+**Known gaps (same run, not hidden):** constraint F1 is `0.44`, adversarial-tier false-permission rate is `0.125`, conflict escape rate is `0.083`, duty recording is `0.10`, normal-form equivalence is `0.84`, and p95 latency is about 20 s for simple and 18 s for complex cases (targets: 4 s and 10 s).
+
+The earlier `muse-spark-1.3` run (`benchmarks/v1/baseline_v1.json`, commit `bef6481`) scored 0.90 checkpoint F1, 0.054 false-permission rate and 0.64 constraint F1. It used an older IR and pipeline, so the two runs do not compare the models alone.
 
 ## Architecture
 
@@ -171,16 +174,18 @@ spans the dev and test splits. `manifest.json` pins the case hash.
 python -m odrl_agent.bench run                 # offline: gold-IR oracle, no model, enforces gates
 python -m odrl_agent.bench run --mutant overpermit   # must exit 1: proves the gates can fail
 python -m odrl_agent.bench run --mode live --workers 4 --out reports/live.json
-python -m odrl_agent.bench run --mode live --freeze benchmarks/v1/baseline_v1.json
+python -m odrl_agent.bench run --mode live --freeze benchmarks/v1/baseline_deepseek_flash.json
 python -m odrl_agent.bench pins [--write]      # model id / prompt pack / IR schema hashes
 ```
 
 Per PR the offline run checks the harness and the pipeline stages
 (SHACL, grounding, reasoning, publish gate). The `bench-live` workflow
-runs the real model nightly and on changes to prompts, the extractor,
+runs the real model every 15 days (00:00 IST) and on changes to prompts, the extractor,
 the LLM client or the pins, and also blocks a false-permission-rate
 increase above 0.5 points or a checkpoint-F1 drop above 0.01 against
-`baseline_v1.json`, which was frozen with `--freeze` from a live run.
+`baseline_deepseek_flash.json`, which was frozen with `--freeze` from a live run.
+The workflow reads the repository secrets `LLAMA_API_KEY` and `LLAMA_BASE_URL`
+and the repository variable `LLAMA_MODEL`.
 
 ## The flagship failure it catches
 
@@ -247,6 +252,11 @@ export LLAMA_MODEL=<model-id>        # default: muse-spark-1.3
 # export LLAMA_TIMEOUT_S=60
 # export LLAMA_MAX_TOKENS=16000
 ```
+
+For DeepSeek, set `LLAMA_BASE_URL=https://api.deepseek.com` and `LLAMA_MODEL=deepseek-flash`.
+Its API has no `json_schema` response format, so the client sends the schema in a system
+message, asks for `json_object` and turns thinking off. `docker-compose.yml` passes only the
+key and base URL, so with Docker set the model in the studio's model settings.
 
 | Needs `LLAMA_API_KEY` + `LLAMA_BASE_URL` | Works offline, no key |
 |---|---|

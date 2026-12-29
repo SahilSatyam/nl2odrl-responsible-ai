@@ -233,6 +233,8 @@ body = {"model": model, "messages": messages,
                             "json_schema": {"name": schema_name, "schema": schema, "strict": False}}}
 ```
 
+`api.deepseek.com` does not support `json_schema`. For that host the client puts the schema in a system message, sends `response_format: {"type": "json_object"}` and turns thinking off. The reply is validated against `PolicyIR` in the same way.
+
 **What is the "IR"?** `PolicyIR` (`IR_VERSION = "1.3"`, where IR means *intermediate representation*) is a small Pydantic model, a Python class that validates data when you create it. It is flat and simple on purpose, so a model can fill it in reliably. It is *not* ODRL. It has no JSON-LD syntax and no `@context`. The pieces that matter for our example:
 
 ```python

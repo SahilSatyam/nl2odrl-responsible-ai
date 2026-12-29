@@ -394,6 +394,25 @@ def test_cli_live_without_credentials_exits_2(monkeypatch) -> None:
     assert main(["run", "--mode", "live", "--limit", "1"]) == 2
 
 
+def test_cli_live_uses_llama_model(monkeypatch) -> None:
+    from odrl_agent.bench import runner
+    from odrl_agent.bench.__main__ import main
+
+    seen: dict = {}
+
+    def fake_run_all(cases, factory, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(runner, "run_all", fake_run_all)
+    monkeypatch.setattr(runner, "report", lambda results, **kw: {"gates": [], "passed": True})
+    monkeypatch.setenv("LLAMA_API_KEY", "test-key")
+    monkeypatch.setenv("LLAMA_BASE_URL", "https://model.test/v1")
+    monkeypatch.setenv("LLAMA_MODEL", "other-model")
+    assert main(["run", "--mode", "live", "--limit", "1"]) == 0
+    assert seen["model"] == "other-model"
+
+
 def test_cli_rejects_mutant_in_live_mode(capsys) -> None:
     from odrl_agent.bench.__main__ import main
 

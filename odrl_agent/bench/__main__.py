@@ -114,14 +114,13 @@ def main(argv: list[str] | None = None) -> int:
         results = runner.run_all(cases, factory, workers=args.workers)
     else:
         from odrl_agent.adapter import LlmConfig
-        from odrl_agent.extractor import DEFAULT_MODEL
         from odrl_agent.llm import StructuredLlm
 
         config = LlmConfig.from_env()
         if not (config.base_url and config.api_key):
             print("live mode needs LLAMA_BASE_URL and LLAMA_API_KEY", file=sys.stderr)
             return 2
-        model = DEFAULT_MODEL
+        model = config.model
         use_jury = args.jury or os.environ.get("BENCH_JURY") == "1"
         results = runner.run_all(
             cases,

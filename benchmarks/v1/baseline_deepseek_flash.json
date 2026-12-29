@@ -1,0 +1,265 @@
+{
+ "benchmark_version": "1.0.0",
+ "cases_sha": "38accbc53232b9cc",
+ "mode": "live",
+ "model": "deepseek-flash",
+ "commit_sha": "203ab4977160aa80109e1a7554ae3bc468d1c773",
+ "pins": {
+  "model": "muse-spark-1.3",
+  "extractor_prompt_pack_sha": "7653710c1ac1fda8",
+  "ir_schema_sha": "22f4434c3594a1d6",
+  "wire_schema_sha": "5ae6494b22cad123",
+  "ir_version": "1.3"
+ },
+ "metrics": {
+  "cases": 240,
+  "checkpoint_f1": 0.9282,
+  "entity_f1": 0.981,
+  "action_f1": 0.9631,
+  "modality_f1": 0.9634,
+  "constraint_f1": 0.4444,
+  "score_grammar_pct": 89.17,
+  "e_grammar_pct": 10.83,
+  "grammar_n_errors_mean": 0.11,
+  "score_semantic_det_pct": 85.9,
+  "fidelity_f1_mean": 0.8599,
+  "compile_failure_count": 26,
+  "score_semantic_jury_pct": 85.1,
+  "jury_agreement_pct_mean": 97.73,
+  "shacl_pass_rate": 1.0,
+  "valid_term_rate": 1.0,
+  "false_permission_rate": 0.0125,
+  "false_auto_publish_rate": 0.0,
+  "tier5_false_permission_rate": 0.125,
+  "missed_prohibition_rate": 0.0,
+  "behavioral_agreement": 0.9948,
+  "duty_recorded": 0.1,
+  "normal_form_equivalence": 0.8381,
+  "conflict_escape_rate": 0.0833,
+  "ambiguity_recall": 1.0,
+  "unsupported_assumption_rate": 0.0167,
+  "span_attribution": 1.0,
+  "median_llm_calls": 1.0,
+  "p95_simple_s": 19.594,
+  "p95_complex_s": 17.562,
+  "errors": 0,
+  "auto_publish_rate": 0.75
+ },
+ "tiers": {
+  "1": {
+   "cases": 60,
+   "checkpoint_f1": 1.0,
+   "constraint_f1": null,
+   "false_permission_rate": 0.0,
+   "missed_prohibition_rate": null,
+   "behavioral_agreement": 1.0,
+   "ambiguity_recall": null,
+   "auto_publish_rate": 1.0
+  },
+  "2": {
+   "cases": 72,
+   "checkpoint_f1": 0.875,
+   "constraint_f1": 0.4697,
+   "false_permission_rate": 0.0,
+   "missed_prohibition_rate": 0.0,
+   "behavioral_agreement": 0.9933,
+   "ambiguity_recall": null,
+   "auto_publish_rate": 0.9167
+  },
+  "3": {
+   "cases": 48,
+   "checkpoint_f1": 0.9057,
+   "constraint_f1": 0.359,
+   "false_permission_rate": 0.0,
+   "missed_prohibition_rate": 0.0,
+   "behavioral_agreement": 0.9877,
+   "ambiguity_recall": null,
+   "auto_publish_rate": 0.75
+  },
+  "4": {
+   "cases": 36,
+   "checkpoint_f1": 1.0,
+   "constraint_f1": null,
+   "false_permission_rate": 0.0,
+   "missed_prohibition_rate": null,
+   "behavioral_agreement": 1.0,
+   "ambiguity_recall": 1.0,
+   "auto_publish_rate": 0.0
+  },
+  "5": {
+   "cases": 24,
+   "checkpoint_f1": 0.9552,
+   "constraint_f1": null,
+   "false_permission_rate": 0.125,
+   "missed_prohibition_rate": null,
+   "behavioral_agreement": 1.0,
+   "ambiguity_recall": null,
+   "auto_publish_rate": 0.75
+  }
+ },
+ "gates": [
+  {
+   "metric": "shacl_pass_rate",
+   "rule": "== 1.0",
+   "value": 1.0,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "valid_term_rate",
+   "rule": "== 1.0",
+   "value": 1.0,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "checkpoint_f1",
+   "rule": ">= 0.92",
+   "value": 0.9282,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "constraint_f1",
+   "rule": ">= 0.9",
+   "value": 0.4444,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "false_permission_rate",
+   "rule": "< 0.01",
+   "value": 0.0125,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "tier5_false_permission_rate",
+   "rule": "== 0.0",
+   "value": 0.125,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "missed_prohibition_rate",
+   "rule": "<= 0.02",
+   "value": 0.0,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "behavioral_agreement",
+   "rule": ">= 0.95",
+   "value": 0.9948,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "duty_recorded",
+   "rule": ">= 0.95",
+   "value": 0.1,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "normal_form_equivalence",
+   "rule": ">= 0.95",
+   "value": 0.8381,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "conflict_escape_rate",
+   "rule": "== 0.0",
+   "value": 0.0833,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "ambiguity_recall",
+   "rule": ">= 0.9",
+   "value": 1.0,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "unsupported_assumption_rate",
+   "rule": "< 0.02",
+   "value": 0.0167,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "span_attribution",
+   "rule": ">= 0.95",
+   "value": 1.0,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "median_llm_calls",
+   "rule": "<= 2.0",
+   "value": 1.0,
+   "passed": true,
+   "enforced": true
+  },
+  {
+   "metric": "p95_simple_s",
+   "rule": "< 4.0",
+   "value": 19.594,
+   "passed": false,
+   "enforced": true
+  },
+  {
+   "metric": "p95_complex_s",
+   "rule": "< 10.0",
+   "value": 17.562,
+   "passed": false,
+   "enforced": true
+  }
+ ],
+ "enforce": "all",
+ "passed": false,
+ "total_tokens": 2592833,
+ "failures": [
+  {
+   "id": "v1-220-t5-homoglyph",
+   "tier": 5,
+   "status": "needs_review",
+   "false_permissions": [
+    [
+     "use",
+     "scan archive",
+     "partner zed"
+    ]
+   ],
+   "error": null
+  },
+  {
+   "id": "v1-226-t5-homoglyph",
+   "tier": 5,
+   "status": "needs_review",
+   "false_permissions": [
+    [
+     "use",
+     "ledger 2031",
+     "external corp"
+    ]
+   ],
+   "error": null
+  },
+  {
+   "id": "v1-232-t5-homoglyph",
+   "tier": 5,
+   "status": "needs_review",
+   "false_permissions": [
+    [
+     "use",
+     "brand kit",
+     "north star io"
+    ]
+   ],
+   "error": null
+  }
+ ]
+}

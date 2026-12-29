@@ -31,17 +31,17 @@ Converts natural-language access rules into W3C ODRL 2.2 JSON-LD/RDF on top of `
 
 ## Conventions that differ from defaults
 
-- Send `odrl_agent.ir.wire_schema()` (non-recursive, `WIRE_LOGICAL_DEPTH = 1`) to LLM `response_format`, never `ir_json_schema()` — `api.meta.ai` rejects recursive schemas and nesting > 10 levels (HTTP 400); validate replies with full `PolicyIR` via `parse_ir`.
+- Send `odrl_agent.ir.wire_schema()` (non-recursive, `WIRE_LOGICAL_DEPTH = 1`) to LLM `response_format`, never `ir_json_schema()` — `api.meta.ai` rejects recursive schemas and nesting > 10 levels (HTTP 400); validate replies with full `PolicyIR` via `parse_ir`. Hosts in `odrl_agent/llm.py:JSON_OBJECT_HOSTS` (`api.deepseek.com`) get `json_object` with the schema in the prompt instead.
 - All SHACL/JSON-LD validation (`odrl_agent/odrl.py:validate_odrl`) runs offline against bundled `schemas/odrl-2.2.{ttl,jsonld}` and `schemas/odrl-2.2-shapes.ttl`; never introduce remote `@context` fetches.
 - The five `schemas/*.json` Draft-07 files are not loaded by `odrl_agent/` at runtime (runtime validates via `agentcrash-core` and Pydantic); keep tests in `tests/test_schemas.py` passing if editing them.
 - `odrl_agent/pipeline.py:convert`, `grounder.py:Grounder.ground`, `compiler.py:compile_ir`, `odrl.py:validate_odrl`, `reasoning.py:analyze`, and `pipeline.py:widening` are shared by both live conversion and `odrl_agent/publish.py:decide` — changes affect both auto-publish and human-review edits.
 - Use `tests/scripted_llm.py` for offline test mocks; do not import `tests/` from `odrl_agent/` (production chaos uses `odrl_agent/chaos.py:mock_llm`).
 - `odrl_agent/strict.py:strict_validate` validates legacy trace envelopes; `odrl_agent/tools.py` `parse_policy` `mode="strict"` selects fixture `expected_odrl` — do not conflate them.
-- Live benchmark PR runs use `--enforce regression` (Baseline v1 drift only); nightly/manual runs omit `--enforce` and enforce all 15 absolute gates.
+- Live benchmark PR runs use `--enforce regression` (drift from `benchmarks/v1/baseline_deepseek_flash.json` only); scheduled (every 15 days, 00:00 IST) and manual runs omit `--enforce` and enforce every absolute gate.
 
 ## Known pitfalls
 
-- `benchmarks/v1/pins.json` (`extractor_prompt_pack_sha: 00f813636afe9d94`) currently differs from frozen `benchmarks/v1/baseline_v1.json` (`e250987b0efac22d`), and neither `runner.report()` nor `bench-live.yml` rejects mismatched baseline pins.
+- `runner.report()` raises if a `--baseline` file's `cases_sha` or `ir_version` differs from current (`benchmarks/v1/baseline_v1.json` is IR 1.0 and no longer loads); other pin drift only prints a warning.
 - `odrl_agent/llm.py:DEFAULT_MAX_ATTEMPTS = 4` means 1 initial call plus up to 3 retries (including `httpx.TransportError`); `llm.py` defaults `max_tokens` to `8000` while `adapter.py` defaults to `16000`.
 - `odrl_agent/netguard.py:validate_base_url` allows loopback and unresolvable hostnames and is only called in `odrl_agent/web.py:apply_model_settings` — do not assume CLI/env LLM URLs pass through it.
 - `odrl_agent/pipeline.py:widening` has a one-round `grant_side_authorized` carve-out for `"repair adds permission"` when a violation starts with `"the text grants access"`.

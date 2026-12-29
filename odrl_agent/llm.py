@@ -1,7 +1,9 @@
 """OpenAI-compatible structured-output client (httpx).
 
 One call returns one JSON object that matches a JSON Schema, requested with
-``response_format: {"type": "json_schema", ...}``. Transient failures (429,
+``response_format: {"type": "json_schema", ...}``. Hosts in
+:data:`JSON_OBJECT_HOSTS` do not support that type, so they get
+``json_object`` with the schema in a system message instead. Transient failures (429,
 500, 502, 503, 504 and transport errors) back off exponentially, honouring
 ``Retry-After``; other HTTP errors fail fast. The client is constructed per
 run from an immutable :class:`~odrl_agent.adapter.LlmConfig`, so no process
@@ -16,10 +18,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+#: Hosts whose ``response_format`` accepts only "text" or "json_object".
+JSON_OBJECT_HOSTS = frozenset({"api.deepseek.com"})
 DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_BACKOFF_S = 0.5
 MAX_BACKOFF_S = 8.0
@@ -124,16 +129,28 @@ class StructuredLlm:
             raise LlmNotConfiguredError(
                 f"model {model!r} needs a base URL and API key (LLAMA_BASE_URL / LLAMA_API_KEY)"
             )
-        body = {
+        body: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "temperature": 0,
             "max_tokens": self.max_tokens,
-            "response_format": {
+        }
+        if urlsplit(self.base_url).hostname in JSON_OBJECT_HOSTS:
+            # The server does not enforce a schema, so the prompt carries it and
+            # callers validate the reply. Thinking is on by default at DeepSeek,
+            # ignores temperature and spends max_tokens on reasoning.
+            instruction = (
+                f"Reply with one JSON object that validates against this JSON Schema "
+                f"({schema_name}):\n{json.dumps(schema, separators=(',', ':'))}"
+            )
+            body["messages"] = [{"role": "system", "content": instruction}, *messages]
+            body["response_format"] = {"type": "json_object"}
+            body["thinking"] = {"type": "disabled"}
+        else:
+            body["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema, "strict": False},
-            },
-        }
+            }
         url = self.base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {self.api_key}"}
         payload: Any = None
